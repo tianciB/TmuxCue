@@ -233,6 +233,67 @@ class DetectorTests(unittest.TestCase):
             "idle",
         )
 
+    def test_agy_swarm_and_subagent_dock_detection(self):
+        active_swarm = (
+            "Coordinator handed off work to the swarm.\n"
+            "────────\n"
+            ">\n"
+            "────────\n"
+            "  ● Swarm(Refactor Plan)  coordinator: @monitor · 6 posts · alt+s board · alt+x dismiss\n"
+            "  ● Agent(worker: Swarm Worker (scout))  Running command · 3m22s\n"
+            "  ● Agent(worker: Swarm Worker (planner))  Reading file · 3m22s\n"
+            "────────\n"
+            "? for shortcuts          Gemini 4 Neon · xhigh · 2 subagent(s)\n"
+            + "\n" * 30
+        )
+        self.assertEqual(
+            self.detector.detect_state("agy", "build-host", active_swarm),
+            "working",
+        )
+
+        narrow_active_dock = (
+            "────────\n"
+            ">\n"
+            "────────\n"
+            "  ● Agent(worker: Swarm Worker (scout))  Inspecting module · 1m05s\n"
+            "────────\n"
+            "? for shortcuts\n"
+            + "\n" * 30
+        )
+        self.assertEqual(
+            self.detector.detect_state("agy", "build-host", narrow_active_dock),
+            "working",
+        )
+
+        idle_swarm_banner_only = (
+            "All workers are asleep.\n"
+            "────────\n"
+            ">\n"
+            "────────\n"
+            "  ● Swarm(Refactor Plan)  coordinator: summary posted · 12 posts · alt+s board · alt+x dismiss\n"
+            "────────\n"
+            "? for shortcuts          Gemini 4 Neon · xhigh\n"
+            + "\n" * 30
+        )
+        self.assertEqual(
+            self.detector.detect_state("agy", "build-host", idle_swarm_banner_only),
+            "idle",
+        )
+
+        prose_mentioning_subagents = (
+            "  ● Agent(worker: Swarm Worker (scout))  Running command · 3m22s\n"
+            "Gemini 4 Neon · xhigh · 4 subagent(s)\n"
+            "────────\n"
+            ">\n"
+            "────────\n"
+            "? for shortcuts          Gemini 4 Neon · xhigh\n"
+            + "\n" * 30
+        )
+        self.assertEqual(
+            self.detector.detect_state("agy", "build-host", prose_mentioning_subagents),
+            "idle",
+        )
+
     def test_agy_old_approval_outside_nonblank_tail_is_ignored(self):
         screen = (
             "Run this command?\n"

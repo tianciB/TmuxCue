@@ -76,12 +76,17 @@ moon, or `✅`).
 
 For Agy tmux panes, the detector locates the bounded input composer (`---`,
 `>`, `---`) within the non-blank tail, checks the footer below it for
-`esc to cancel` or queued-message hints, and walks up across optional tip,
-checklist, and queued-message lines above it for an active Braille spinner.
-Because `conversation_summaries.db` can lag behind live TUI state in both
-directions, the live pane observation is authoritative for running vs. idle,
-while a `WAITING` step in `conversations/<id>.db` or a visible approval prompt
-still promotes the pane to `❓`.
+`esc to cancel`, queued-message hints, active `● Agent(...)` subagent/swarm
+dock entries, or a positive `· N subagent(s)` counter, and walks up across
+optional tip, checklist, and queued-message lines above it for an active
+Braille spinner. Because `conversation_summaries.db` can lag behind live main-turn
+TUI state in both directions, the live pane observation is authoritative for
+single-turn running vs. idle, while active non-killed descendant subagents or
+swarm workers (`parent_conversation_id` tree in `conversation_summaries.db`)
+keep the pane `running` even while the coordinator sleeps or the Swarm board
+overlay hides the composer, and a `WAITING` step in `conversations/<id>.db`
+(root or active descendant) or a visible approval prompt still promotes the
+pane to `❓`.
 
 For Claude tmux panes, a bound local session whose live status is `busy` is
 authoritative working evidence even when the native title is a static derived

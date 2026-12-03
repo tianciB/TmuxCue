@@ -204,6 +204,224 @@ class AgySessionTests(unittest.TestCase):
             state, _ = agy_runtime_snapshot(state_dir, CONV_ONE)
             self.assertEqual(state, "blocked")
 
+    def test_runtime_snapshot_tracks_active_swarm_and_subagent_descendants(self):
+        worker_active = "33333333-3333-3333-3333-333333333333"
+        worker_monitor = "44444444-4444-4444-4444-444444444444"
+        worker_killed = "55555555-5555-5555-5555-555555555555"
+        grandchild = "66666666-6666-6666-6666-666666666666"
+
+        def write_swarm_db(path: Path, rows: list[tuple]) -> None:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if path.exists():
+                path.unlink()
+            conn = sqlite3.connect(path)
+            conn.execute(
+                """
+                create table conversation_summaries (
+                    conversation_id text primary key,
+                    title text not null default '',
+                    preview text not null default '',
+                    workspace_uris text not null default '[]',
+                    status text not null default '',
+                    not_fully_idle numeric not null default 0,
+                    killed numeric not null default 0,
+                    last_modified_time text not null default '',
+                    last_user_input_time text not null default '',
+                    parent_conversation_id text not null default ''
+                )
+                """
+            )
+            conn.executemany(
+                "insert into conversation_summaries values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                rows,
+            )
+            conn.commit()
+            conn.close()
+
+        with tempfile.TemporaryDirectory() as directory:
+            state_dir = Path(directory) / ".gemini/antigravity-cli"
+            db_path = state_dir / "conversation_summaries.db"
+
+            # Idle coordinator with an active non-killed swarm worker -> subagent_active.
+            write_swarm_db(
+                db_path,
+                [
+                    (
+                        CONV_ONE,
+                        "Swarm coordinator",
+                        "Run swarm",
+                        '["file:///repo"]',
+                        "CASCADE_RUN_STATUS_IDLE",
+                        1,
+                        0,
+                        "2026-12-03 11:28:35+00:00",
+                        "2026-12-03 11:27:00+00:00",
+                        "",
+                    ),
+                    (
+                        worker_active,
+                        "",
+                        "",
+                        '["file:///repo"]',
+                        "CASCADE_RUN_STATUS_RUNNING",
+                        1,
+                        0,
+                        "2026-12-03 11:31:54+00:00",
+                        "",
+                        CONV_ONE,
+                    ),
+                    (
+                        worker_monitor,
+                        "",
+                        "",
+                        '["file:///repo"]',
+                        "CASCADE_RUN_STATUS_IDLE",
+                        0,
+                        0,
+                        "2026-12-03 11:30:49+00:00",
+                        "",
+                        CONV_ONE,
+                    ),
+                    (
+                        worker_killed,
+                        "",
+                        "",
+                        '["file:///repo"]',
+                        "CASCADE_RUN_STATUS_RUNNING",
+                        1,
+                        1,
+                        "2026-12-03 11:30:00+00:00",
+                        "",
+                        CONV_ONE,
+                    ),
+                ],
+            )
+            # Even when an idle monitor holds a running schedule timer step (status 2),
+            # only active workers determine subagent_active.
+            create_conversation_db(
+                state_dir / "conversations" / f"{worker_monitor}.db",
+                [2, 3],
+            )
+
+            state, ts = agy_runtime_snapshot(state_dir, CONV_ONE)
+            self.assertEqual(state, "subagent_active")
+            self.assertGreater(ts, 0)
+
+            # An active worker waiting on approval promotes the parent to blocked.
+            create_conversation_db(
+                state_dir / "conversations" / f"{worker_active}.db",
+                [3, 9],
+            )
+            state, _ = agy_runtime_snapshot(state_dir, CONV_ONE)
+            self.assertEqual(state, "blocked")
+
+            # Once all active workers finish (leaving only idle monitor + killed worker),
+            # the parent returns to idle even if monitor still has a timer step.
+            create_conversation_db(
+                state_dir / "conversations" / f"{worker_active}.db",
+                [3],
+            )
+            write_swarm_db(
+                db_path,
+                [
+                    (
+                        CONV_ONE,
+                        "Swarm coordinator",
+                        "Run swarm",
+                        '["file:///repo"]',
+                        "CASCADE_RUN_STATUS_IDLE",
+                        0,
+                        0,
+                        "2026-12-03 11:35:00+00:00",
+                        "2026-12-03 11:27:00+00:00",
+                        "",
+                    ),
+                    (
+                        worker_active,
+                        "",
+                        "",
+                        '["file:///repo"]',
+                        "CASCADE_RUN_STATUS_IDLE",
+                        0,
+                        0,
+                        "2026-12-03 11:34:50+00:00",
+                        "",
+                        CONV_ONE,
+                    ),
+                    (
+                        worker_monitor,
+                        "",
+                        "",
+                        '["file:///repo"]',
+                        "CASCADE_RUN_STATUS_IDLE",
+                        0,
+                        0,
+                        "2026-12-03 11:30:49+00:00",
+                        "",
+                        CONV_ONE,
+                    ),
+                    (
+                        worker_killed,
+                        "",
+                        "",
+                        '["file:///repo"]',
+                        "CASCADE_RUN_STATUS_RUNNING",
+                        1,
+                        1,
+                        "2026-12-03 11:30:00+00:00",
+                        "",
+                        CONV_ONE,
+                    ),
+                ],
+            )
+            state, _ = agy_runtime_snapshot(state_dir, CONV_ONE)
+            self.assertEqual(state, "idle")
+
+            # Active helper spawned by a worker (depth 2) still reports subagent_active.
+            write_swarm_db(
+                db_path,
+                [
+                    (
+                        CONV_ONE,
+                        "Swarm coordinator",
+                        "Run swarm",
+                        '["file:///repo"]',
+                        "CASCADE_RUN_STATUS_IDLE",
+                        1,
+                        0,
+                        "2026-12-03 11:35:00+00:00",
+                        "2026-12-03 11:27:00+00:00",
+                        "",
+                    ),
+                    (
+                        worker_active,
+                        "",
+                        "",
+                        '["file:///repo"]',
+                        "CASCADE_RUN_STATUS_IDLE",
+                        1,
+                        0,
+                        "2026-12-03 11:35:00+00:00",
+                        "",
+                        CONV_ONE,
+                    ),
+                    (
+                        grandchild,
+                        "",
+                        "",
+                        '["file:///repo"]',
+                        "CASCADE_RUN_STATUS_RUNNING",
+                        1,
+                        0,
+                        "2026-12-03 11:35:10+00:00",
+                        "",
+                        worker_active,
+                    ),
+                ],
+            )
+            state, _ = agy_runtime_snapshot(state_dir, CONV_ONE)
+            self.assertEqual(state, "subagent_active")
+
     def test_annotation_and_history_fallback_topics(self):
         with tempfile.TemporaryDirectory() as directory:
             state_dir = Path(directory) / ".gemini/antigravity-cli"

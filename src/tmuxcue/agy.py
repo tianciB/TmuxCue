@@ -357,6 +357,118 @@ def latest_agy_input(state_dir: Path, cwd: str) -> str:
     return topic
 
 
+def _conversation_step_statuses(
+    state_dir: Path,
+    conversation_id: str,
+) -> tuple[set[int], float]:
+    conv_db = Path(state_dir) / "conversations" / f"{conversation_id}.db"
+    if not conv_db.is_file():
+        return set(), 0.0
+    step_mtime = 0.0
+    for suffix in ("", "-wal"):
+        candidate = conv_db if not suffix else conv_db.with_name(conv_db.name + suffix)
+        try:
+            step_mtime = max(step_mtime, candidate.stat().st_mtime)
+        except OSError:
+            pass
+    connection: sqlite3.Connection | None = None
+    try:
+        connection = sqlite3.connect(
+            f"file:{conv_db}?mode=ro",
+            uri=True,
+            timeout=0.05,
+        )
+        statuses = {
+            int(row[0])
+            for row in connection.execute("select distinct status from steps")
+            if row and row[0] is not None
+        }
+        return statuses, step_mtime
+    except (sqlite3.Error, ValueError, TypeError):
+        return set(), step_mtime
+    finally:
+        if connection is not None:
+            try:
+                connection.close()
+            except sqlite3.Error:
+                pass
+
+
+def _agy_descendant_runtime_snapshot(
+    state_dir: Path,
+    conversation_id: str,
+) -> tuple[str | None, float]:
+    """Inspect active non-killed subagents and swarm workers under a conversation."""
+    database = Path(state_dir) / "conversation_summaries.db"
+    if not database.is_file():
+        return None, 0.0
+    connection: sqlite3.Connection | None = None
+    try:
+        connection = sqlite3.connect(
+            f"file:{database}?mode=ro",
+            uri=True,
+            timeout=0.05,
+        )
+        connection.row_factory = sqlite3.Row
+        rows = list(
+            connection.execute(
+                """
+                with recursive descendants(conversation_id, depth) as (
+                    select conversation_id, 1
+                      from conversation_summaries
+                     where parent_conversation_id = ?
+                       and killed = 0
+                    union all
+                    select c.conversation_id, d.depth + 1
+                      from conversation_summaries c
+                      join descendants d on c.parent_conversation_id = d.conversation_id
+                     where c.killed = 0
+                       and d.depth < 8
+                )
+                select distinct c.conversation_id, c.status, c.not_fully_idle, c.last_modified_time
+                  from conversation_summaries c
+                  join descendants d on c.conversation_id = d.conversation_id
+                """,
+                (conversation_id,),
+            )
+        )
+    except sqlite3.Error:
+        return None, 0.0
+    finally:
+        if connection is not None:
+            try:
+                connection.close()
+            except sqlite3.Error:
+                pass
+
+    active_ids: list[str] = []
+    inspect_waiting_ids: list[str] = []
+    event_time = 0.0
+    for row in rows:
+        child_id = str(row["conversation_id"] or "")
+        if not child_id or not FULL_UUID_RE.fullmatch(child_id):
+            continue
+        status = str(row["status"] or "")
+        not_fully_idle = bool(row["not_fully_idle"])
+        if status in ACTIVE_RUN_STATUSES:
+            active_ids.append(child_id)
+            inspect_waiting_ids.append(child_id)
+            event_time = max(event_time, parse_timestamp(row["last_modified_time"]))
+        elif not_fully_idle:
+            inspect_waiting_ids.append(child_id)
+            event_time = max(event_time, parse_timestamp(row["last_modified_time"]))
+
+    for child_id in inspect_waiting_ids:
+        child_statuses, child_mtime = _conversation_step_statuses(state_dir, child_id)
+        event_time = max(event_time, child_mtime)
+        if WAITING_STEP_STATUS in child_statuses:
+            return "blocked", event_time
+
+    if active_ids:
+        return "subagent_active", event_time
+    return None, 0.0
+
+
 def agy_runtime_snapshot(
     state_dir: Path,
     conversation_id: str,
@@ -366,47 +478,24 @@ def agy_runtime_snapshot(
 
     # Check per-conversation steps DB first for live WAITING/RUNNING step states
     # because conversation_summaries.db may lag behind in-flight step updates.
-    conv_db = Path(state_dir) / "conversations" / f"{conversation_id}.db"
+    statuses, step_mtime = _conversation_step_statuses(state_dir, conversation_id)
     step_state: str | None = None
-    step_mtime = 0.0
-    if conv_db.is_file():
-        for suffix in ("", "-wal"):
-            candidate = conv_db if not suffix else conv_db.with_name(conv_db.name + suffix)
-            try:
-                step_mtime = max(step_mtime, candidate.stat().st_mtime)
-            except OSError:
-                pass
-        connection: sqlite3.Connection | None = None
-        try:
-            connection = sqlite3.connect(
-                f"file:{conv_db}?mode=ro",
-                uri=True,
-                timeout=0.05,
-            )
-            statuses = {
-                int(row[0])
-                for row in connection.execute("select distinct status from steps")
-                if row and row[0] is not None
-            }
-            if WAITING_STEP_STATUS in statuses:
-                step_state = "blocked"
-            elif statuses & ACTIVE_STEP_STATUSES:
-                step_state = "working"
-        except (sqlite3.Error, ValueError, TypeError):
-            pass
-        finally:
-            if connection is not None:
-                try:
-                    connection.close()
-                except sqlite3.Error:
-                    pass
+    if WAITING_STEP_STATUS in statuses:
+        step_state = "blocked"
+    elif statuses & ACTIVE_STEP_STATUSES:
+        step_state = "working"
 
     summary = load_agy_conversation(state_dir, conversation_id)
     summary_time = summary.last_modified if summary is not None else 0.0
-    event_time = max(step_mtime, summary_time)
+    child_state, child_time = _agy_descendant_runtime_snapshot(
+        state_dir, conversation_id
+    )
+    event_time = max(step_mtime, summary_time, child_time)
 
-    if step_state == "blocked":
+    if step_state == "blocked" or child_state == "blocked":
         return "blocked", event_time
+    if child_state == "subagent_active":
+        return "subagent_active", event_time
     if step_state == "working":
         return "working", event_time
     if summary is None:

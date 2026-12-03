@@ -54,6 +54,14 @@ AGY_WORKING_PATTERNS = WORKING_PATTERNS + (
 AGY_SPINNER_LINE = re.compile(
     r"^\s*[⠀-⣿]\s+\S+",
 )
+AGY_SUBAGENT_COUNT = re.compile(
+    r"(?:·|•)\s*[1-9]\d*\s+subagent\(s\)(?:\s|$)",
+    re.I,
+)
+AGY_ACTIVE_SUBAGENT_LINE = re.compile(
+    r"^\s*●\s+Agent\(.+\)\s+(?!Done\b|Completed\b|Idle\b|Failed\b|Stopped\b)\S+",
+    re.I,
+)
 AGY_PROMPT = re.compile(r"^\s*>(?:\s|$)")
 AGY_SEPARATOR = re.compile(r"^[─━]{3,}$")
 AGY_STATUS_SUPPLEMENT = re.compile(
@@ -245,16 +253,21 @@ class TmuxDetector:
     @classmethod
     def agy_footer_is_working(cls, screen_lines: list[str]) -> bool:
         """Check the active composer footer and status block of an Agy TUI pane."""
-        nonblank = [line for line in screen_lines if line.strip()][-25:]
+        nonblank = [line for line in screen_lines if line.strip()][-35:]
         if not nonblank:
             return False
         bounds = cls._agy_composer_bounds(nonblank)
         if bounds is not None:
             upper, lower = bounds
-            footer = "\n".join(nonblank[lower + 1 :])
+            footer_lines = nonblank[lower + 1 :]
+            footer = "\n".join(footer_lines)
             if any(
                 re.search(pattern, footer, flags=re.I | re.S)
                 for pattern in AGY_WORKING_PATTERNS
+            ):
+                return True
+            if AGY_SUBAGENT_COUNT.search(footer) or any(
+                AGY_ACTIVE_SUBAGENT_LINE.match(line) for line in footer_lines
             ):
                 return True
             # Walk up across optional queued messages, tip lines, and checklist
@@ -272,10 +285,13 @@ class TmuxDetector:
             return False
 
         tail = nonblank[-12:]
+        tail_text = "\n".join(tail)
         if any(
-            re.search(pattern, "\n".join(tail), flags=re.I | re.S)
+            re.search(pattern, tail_text, flags=re.I | re.S)
             for pattern in AGY_WORKING_PATTERNS
         ):
+            return True
+        if AGY_SUBAGENT_COUNT.search(tail_text):
             return True
         return any(AGY_SPINNER_LINE.match(line) for line in tail[-6:])
 

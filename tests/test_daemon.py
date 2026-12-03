@@ -166,6 +166,25 @@ class DaemonTests(unittest.TestCase):
             "approval",
         )
 
+        # Active swarm workers / background subagents promote an idle pane
+        # (including swarm board overlay) to running and beat a coordinator Stop hook.
+        daemon.runtime_times["a:0"] = 0
+        daemon.metadata_resolver.runtime_snapshot = Mock(
+            return_value=("subagent_active", now + 3)
+        )
+        raw_state = daemon.raw_state("a:0", idle_row, metadata, now + 6)
+        self.assertEqual(raw_state, "working")
+        self.assertEqual(
+            daemon.resolve_state(
+                idle_row,
+                raw_state,
+                None,
+                {"state": "done", "event": "Stop", "timestamp": now + 5},
+                now + 6,
+            ),
+            "running",
+        )
+
     def test_claude_busy_runtime_promotes_an_idle_native_pane(self):
         daemon = IndicatorDaemon()
         now = time.time()
