@@ -294,6 +294,52 @@ class DetectorTests(unittest.TestCase):
             "idle",
         )
 
+    def test_agy_background_task_dock_and_counter_detection(self):
+        active_task = (
+            "Started background job on GPU 0.\n"
+            "────────\n"
+            ">\n"
+            "────────\n"
+            "  ● [15:02:13] docker run --rm -i python3 train.py ... running\n"
+            "────────\n"
+            "? for shortcuts          Gemini 4 Neon · xhigh · 1 task(s) · /tasks\n"
+            + "\n" * 30
+        )
+        self.assertEqual(
+            self.detector.detect_state("agy", "build-host", active_task),
+            "working",
+        )
+
+        narrow_active_task_dock = (
+            "────────\n"
+            ">\n"
+            "────────\n"
+            "  ● [15:02:13] pytest -q ... running\n"
+            "────────\n"
+            "? for shortcuts\n"
+            + "\n" * 30
+        )
+        self.assertEqual(
+            self.detector.detect_state("agy", "build-host", narrow_active_task_dock),
+            "working",
+        )
+
+        finished_task_or_zero_count = (
+            "  ● [15:02:13] docker run --rm -i python3 train.py ... running\n"
+            "Gemini 4 Neon · xhigh · 1 task(s) · /tasks\n"
+            "────────\n"
+            ">\n"
+            "────────\n"
+            "  ● [15:02:13] docker run --rm -i python3 train.py ... exited\n"
+            "────────\n"
+            "? for shortcuts          Gemini 4 Neon · xhigh · 0 task(s)\n"
+            + "\n" * 30
+        )
+        self.assertEqual(
+            self.detector.detect_state("agy", "build-host", finished_task_or_zero_count),
+            "idle",
+        )
+
     def test_agy_old_approval_outside_nonblank_tail_is_ignored(self):
         screen = (
             "Run this command?\n"

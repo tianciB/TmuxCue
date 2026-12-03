@@ -55,11 +55,15 @@ AGY_SPINNER_LINE = re.compile(
     r"^\s*[⠀-⣿]\s+\S+",
 )
 AGY_SUBAGENT_COUNT = re.compile(
-    r"(?:·|•)\s*[1-9]\d*\s+subagent\(s\)(?:\s|$)",
+    r"(?:·|•)\s*[1-9]\d*\s+(?:subagent|task)\(s\)(?:\s|·|•|$)",
     re.I,
 )
 AGY_ACTIVE_SUBAGENT_LINE = re.compile(
     r"^\s*●\s+Agent\(.+\)\s+(?!Done\b|Completed\b|Idle\b|Failed\b|Stopped\b)\S+",
+    re.I,
+)
+AGY_ACTIVE_TASK_LINE = re.compile(
+    r"^\s*●\s+\[\d{2}:\d{2}:\d{2}\]\s+.+\s+running\s*$",
     re.I,
 )
 AGY_PROMPT = re.compile(r"^\s*>(?:\s|$)")
@@ -267,7 +271,9 @@ class TmuxDetector:
             ):
                 return True
             if AGY_SUBAGENT_COUNT.search(footer) or any(
-                AGY_ACTIVE_SUBAGENT_LINE.match(line) for line in footer_lines
+                AGY_ACTIVE_SUBAGENT_LINE.match(line)
+                or AGY_ACTIVE_TASK_LINE.match(line)
+                for line in footer_lines
             ):
                 return True
             # Walk up across optional queued messages, tip lines, and checklist

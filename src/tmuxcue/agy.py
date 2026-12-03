@@ -496,6 +496,13 @@ def agy_runtime_snapshot(
         return "blocked", event_time
     if child_state == "subagent_active":
         return "subagent_active", event_time
+    if (
+        step_state == "working"
+        and summary is not None
+        and summary.status in IDLE_RUN_STATUSES
+        and summary.not_fully_idle
+    ):
+        return "task_active", event_time
     if step_state == "working":
         return "working", event_time
     if summary is None:

@@ -185,6 +185,25 @@ class DaemonTests(unittest.TestCase):
             "running",
         )
 
+        # Active background command/timer tasks also keep an idle/overlay pane running
+        # even after the turn's Stop hook fired.
+        daemon.runtime_times["a:0"] = 0
+        daemon.metadata_resolver.runtime_snapshot = Mock(
+            return_value=("task_active", now + 7)
+        )
+        raw_state = daemon.raw_state("a:0", idle_row, metadata, now + 9)
+        self.assertEqual(raw_state, "working")
+        self.assertEqual(
+            daemon.resolve_state(
+                idle_row,
+                raw_state,
+                None,
+                {"state": "done", "event": "Stop", "timestamp": now + 8},
+                now + 9,
+            ),
+            "running",
+        )
+
     def test_claude_busy_runtime_promotes_an_idle_native_pane(self):
         daemon = IndicatorDaemon()
         now = time.time()

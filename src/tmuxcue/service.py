@@ -362,9 +362,10 @@ class IndicatorDaemon:
             # main turn: conversation_summaries.db can lag in BOTH directions
             # (staying CASCADE_RUN_STATUS_IDLE while a turn is actively running, or
             # staying CASCADE_RUN_STATUS_RUNNING briefly after cancel/finish).
-            # Active background subagents/swarm workers (subagent_active) and
+            # Active background subagents/swarm workers (subagent_active),
+            # background command/timer tasks (task_active), and
             # waiting-for-approval steps (blocked) still promote an idle or
-            # swarm-board overlay pane.
+            # overlay pane.
             if runtime_state == "blocked":
                 self.raw_observation_times[target] = max(
                     event_time or self.runtime_times.get(target, now),
@@ -372,7 +373,7 @@ class IndicatorDaemon:
                     self.runtime_times.get(target, now),
                 )
                 return "blocked"
-            if runtime_state == "subagent_active":
+            if runtime_state in {"subagent_active", "task_active"}:
                 self.raw_observation_times[target] = max(
                     self.runtime_times.get(target, now),
                     self.last_scan,

@@ -422,6 +422,79 @@ class AgySessionTests(unittest.TestCase):
             state, _ = agy_runtime_snapshot(state_dir, CONV_ONE)
             self.assertEqual(state, "subagent_active")
 
+    def test_runtime_snapshot_reports_task_active_for_idle_turn_with_running_background_step(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state_dir = Path(directory) / ".gemini/antigravity-cli"
+            create_summaries_db(
+                state_dir / "conversation_summaries.db",
+                [
+                    (
+                        CONV_ONE,
+                        "Background run",
+                        "Run benchmark",
+                        '["file:///repo"]',
+                        "CASCADE_RUN_STATUS_IDLE",
+                        1,
+                        0,
+                        "2026-12-03 15:02:31+00:00",
+                        "2026-12-03 15:00:00+00:00",
+                    ),
+                    (
+                        CONV_TWO,
+                        "Stale flag without active step",
+                        "Old run",
+                        '["file:///repo"]',
+                        "CASCADE_RUN_STATUS_IDLE",
+                        1,
+                        0,
+                        "2026-12-03 15:02:31+00:00",
+                        "2026-12-03 15:00:00+00:00",
+                    ),
+                ],
+            )
+            create_conversation_db(
+                state_dir / "conversations" / f"{CONV_ONE}.db",
+                [3, 2],
+            )
+            create_conversation_db(
+                state_dir / "conversations" / f"{CONV_TWO}.db",
+                [3, 3],
+            )
+
+            state, ts = agy_runtime_snapshot(state_dir, CONV_ONE)
+            self.assertEqual(state, "task_active")
+            self.assertGreater(ts, 0)
+
+            # Without a running step in conversations/<id>.db, not_fully_idle alone
+            # stays generic working (which does not override an idle TUI pane).
+            state, _ = agy_runtime_snapshot(state_dir, CONV_TWO)
+            self.assertEqual(state, "working")
+
+            # Once the background step finishes and not_fully_idle clears, return idle.
+            create_conversation_db(
+                state_dir / "conversations" / f"{CONV_ONE}.db",
+                [3, 3],
+            )
+            (state_dir / "conversation_summaries.db").unlink()
+            create_summaries_db(
+                state_dir / "conversation_summaries.db",
+                [
+                    (
+                        CONV_ONE,
+                        "Background run",
+                        "Run benchmark",
+                        '["file:///repo"]',
+                        "CASCADE_RUN_STATUS_IDLE",
+                        0,
+                        0,
+                        "2026-12-03 15:10:00+00:00",
+                        "2026-12-03 15:00:00+00:00",
+                    ),
+                ],
+            )
+            state, _ = agy_runtime_snapshot(state_dir, CONV_ONE)
+            self.assertEqual(state, "idle")
+
     def test_annotation_and_history_fallback_topics(self):
         with tempfile.TemporaryDirectory() as directory:
             state_dir = Path(directory) / ".gemini/antigravity-cli"
