@@ -4,6 +4,7 @@ from pathlib import Path
 import sqlite3
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from tmuxcue.agy import (
     agy_annotation_title,
@@ -259,6 +260,12 @@ class AgySessionTests(unittest.TestCase):
 
 
 class AgyBindingTests(unittest.TestCase):
+    def setUp(self):
+        patcher = patch.dict(os.environ, {}, clear=False)
+        patcher.start()
+        os.environ.pop("ANTIGRAVITY_APP_DATA_DIR", None)
+        self.addCleanup(patcher.stop)
+
     def test_hook_binding_requires_pid_start_time_and_tty(self):
         process = (321, 900, "/opt/agy/bin/agy --model agy-test")
         base = {

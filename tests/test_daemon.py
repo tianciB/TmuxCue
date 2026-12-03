@@ -954,6 +954,218 @@ class DaemonTests(unittest.TestCase):
             "🌑 [tmux] agy/neon-xhigh: Analyze repository status",
         )
 
+    def test_static_title_pulses_and_restores_periodically_without_log_spam(self):
+        daemon = IndicatorDaemon()
+        daemon.title_resync_interval = 15.0
+        now = 1000.0
+        daemon.last_scan = now
+        row = PaneRow(
+            "%3",
+            "work:0",
+            "agy",
+            "idle",
+            "/repo",
+            "",
+            "/dev/pts/7",
+            321,
+            900,
+            "/opt/agy/bin/agy --model gemini-4-neon",
+        )
+        metadata = Metadata("agy", "gemini-4-neon", "Audit report", "conv-1")
+        daemon.rows = {"work:0": row}
+        daemon.metadata = {"work:0": metadata}
+        daemon.metadata_resolver.runtime_snapshot = Mock(return_value=("idle", now))
+        daemon.tmux.set_many = Mock(return_value=True)
+        canonical_title = "✅ [tmux] agy/gemini-4-neon: Audit report"
+
+        output = io.StringIO()
+        with redirect_stdout(output):
+            self.assertTrue(
+                daemon.apply_targets({"work:0"}, {}, now, allow_title_resync=True)
+            )
+            self.assertEqual(
+                daemon.tmux.set_many.call_args[0][0],
+                [("work:0", "done", "✅", canonical_title)],
+            )
+
+            # Before resync interval elapses: no redundant write.
+            daemon.tmux.set_many.reset_mock()
+            self.assertFalse(
+                daemon.apply_targets(
+                    {"work:0"}, {}, now + 14.0, allow_title_resync=True
+                )
+            )
+            daemon.tmux.set_many.assert_not_called()
+
+            # Once interval elapses: pulse trailing space so tmux re-emits OSC 0.
+            self.assertTrue(
+                daemon.apply_targets(
+                    {"work:0"}, {}, now + 15.0, allow_title_resync=True
+                )
+            )
+            self.assertEqual(
+                daemon.tmux.set_many.call_args[0][0],
+                [("work:0", "done", "✅", f"{canonical_title} ")],
+            )
+
+            # Second pass in the same tick (allow_title_resync=False) keeps the pulse.
+            daemon.tmux.set_many.reset_mock()
+            self.assertFalse(
+                daemon.apply_targets(
+                    {"work:0"}, {}, now + 15.1, allow_title_resync=False
+                )
+            )
+            daemon.tmux.set_many.assert_not_called()
+
+            # Next tick restores the clean canonical title.
+            self.assertTrue(
+                daemon.apply_targets(
+                    {"work:0"}, {}, now + 16.0, allow_title_resync=True
+                )
+            )
+            self.assertEqual(
+                daemon.tmux.set_many.call_args[0][0],
+                [("work:0", "done", "✅", canonical_title)],
+            )
+            self.assertNotIn("work:0", daemon.title_resync_pulsed)
+
+        # Only the initial semantic transition is logged; resync pulses are silent.
+        self.assertEqual(output.getvalue().strip().splitlines(), [f"work:0: {canonical_title}"])
+
+    def test_preexisting_managed_static_window_pulses_on_next_tick(self):
+        daemon = IndicatorDaemon()
+        daemon.title_resync_interval = 15.0
+        now = 2000.0
+        daemon.last_scan = now
+        row = PaneRow(
+            "%3",
+            "work:0",
+            "agy",
+            "blocked",
+            "/repo",
+            "",
+            "/dev/pts/7",
+        )
+        metadata = Metadata("agy", "gemini-4-neon", "Approval needed", "conv-1")
+        daemon.rows = {"work:0": row}
+        daemon.metadata = {"work:0": metadata}
+        daemon.managed_tmux_windows = {"work:0"}
+        daemon.tmux.set_many = Mock(return_value=True)
+        canonical_title = "❓ [tmux] agy/gemini-4-neon: Approval needed"
+
+        with redirect_stdout(io.StringIO()):
+            # First tick after restart writes canonical title and schedules immediate resync.
+            self.assertTrue(
+                daemon.apply_targets({"work:0"}, {}, now, allow_title_resync=True)
+            )
+            self.assertEqual(
+                daemon.tmux.set_many.call_args[0][0],
+                [("work:0", "approval", "❓", canonical_title)],
+            )
+            self.assertEqual(daemon.title_resync_times["work:0"], 0.0)
+
+            # Next tick pulses trailing space even before 15s elapsed.
+            self.assertTrue(
+                daemon.apply_targets(
+                    {"work:0"}, {}, now + 1.0, allow_title_resync=True
+                )
+            )
+            self.assertEqual(
+                daemon.tmux.set_many.call_args[0][0],
+                [("work:0", "approval", "❓", f"{canonical_title} ")],
+            )
+
+            # Following tick restores canonical title.
+            self.assertTrue(
+                daemon.apply_targets(
+                    {"work:0"}, {}, now + 2.0, allow_title_resync=True
+                )
+            )
+            self.assertEqual(
+                daemon.tmux.set_many.call_args[0][0],
+                [("work:0", "approval", "❓", canonical_title)],
+            )
+
+    def test_once_mode_never_leaves_trailing_space_pulse(self):
+        daemon = IndicatorDaemon()
+        daemon.title_resync_interval = 15.0
+        now = time.time()
+        daemon.last_scan = now
+        row = PaneRow("%3", "work:0", "agy", "idle", "/repo", "", "/dev/pts/7")
+        metadata = Metadata("agy", "gemini-4-neon", "Audit report", "conv-1")
+        canonical = ("done", "✅", "✅ [tmux] agy/gemini-4-neon: Audit report")
+        daemon.rows = {"work:0": row}
+        daemon.row_identities = {"work:0": daemon.row_identity(row)}
+        daemon.tmux_windows = {"work:0"}
+        daemon.managed_tmux_windows = {"work:0"}
+        daemon.metadata = {"work:0": metadata}
+        daemon.metadata_times = {"work:0": now}
+        daemon.applied = {"work:0": canonical}
+        daemon.title_resync_times = {"work:0": 0.0}
+        daemon.metadata_resolver.resolve = Mock(return_value=metadata)
+        daemon.metadata_resolver.runtime_snapshot = Mock(return_value=("idle", now))
+        daemon.poll_prompt_events = Mock(return_value=set())
+        daemon.event_reader.poll = Mock(return_value={})
+        daemon.tmux.set_many = Mock(return_value=True)
+        daemon.tmux.refresh = Mock()
+
+        with redirect_stdout(io.StringIO()):
+            self.assertTrue(daemon.update_once(force_metadata=True))
+
+        daemon.tmux.set_many.assert_not_called()
+        self.assertEqual(daemon.applied["work:0"], canonical)
+        self.assertNotIn("work:0", daemon.title_resync_pulsed)
+
+    def test_resync_state_is_safe_on_write_failure_running_transition_and_drop(self):
+        daemon = IndicatorDaemon()
+        daemon.title_resync_interval = 15.0
+        now = 3000.0
+        daemon.last_scan = now
+        idle_row = PaneRow("%3", "work:0", "agy", "idle", "/repo", "", "/dev/pts/7")
+        working_row = PaneRow(
+            "%3", "work:0", "agy", "working", "/repo", "", "/dev/pts/7"
+        )
+        metadata = Metadata("agy", "gemini-4-neon", "Audit report", "conv-1")
+        canonical = ("done", "✅", "✅ [tmux] agy/gemini-4-neon: Audit report")
+        daemon.rows = {"work:0": idle_row}
+        daemon.metadata = {"work:0": metadata}
+        daemon.applied = {"work:0": canonical}
+        daemon.title_resync_times = {"work:0": now - 20.0}
+        daemon.metadata_resolver.runtime_snapshot = Mock(return_value=("idle", now))
+
+        # Failed tmux write must not record a pulse or advance resync timestamp.
+        daemon.tmux.set_many = Mock(return_value=False)
+        with redirect_stdout(io.StringIO()):
+            self.assertFalse(
+                daemon.apply_targets({"work:0"}, {}, now, allow_title_resync=True)
+            )
+        self.assertNotIn("work:0", daemon.title_resync_pulsed)
+        self.assertEqual(daemon.title_resync_times["work:0"], now - 20.0)
+
+        # Succeeding pulse, then transitioning to running clears resync tracking.
+        daemon.tmux.set_many = Mock(return_value=True)
+        with redirect_stdout(io.StringIO()):
+            self.assertTrue(
+                daemon.apply_targets({"work:0"}, {}, now, allow_title_resync=True)
+            )
+            self.assertIn("work:0", daemon.title_resync_pulsed)
+
+            daemon.rows["work:0"] = working_row
+            self.assertTrue(
+                daemon.apply_targets(
+                    {"work:0"}, {}, now + 1.0, allow_title_resync=True
+                )
+            )
+        self.assertNotIn("work:0", daemon.title_resync_pulsed)
+        self.assertNotIn("work:0", daemon.title_resync_times)
+
+        # drop_target also clears resync tracking.
+        daemon.title_resync_times["work:0"] = now
+        daemon.title_resync_pulsed["work:0"] = canonical
+        daemon.drop_target("work:0")
+        self.assertNotIn("work:0", daemon.title_resync_times)
+        self.assertNotIn("work:0", daemon.title_resync_pulsed)
+
     def test_tmux_snippet_never_executes_shell_commands(self):
         snippet = (
             Path(__file__).parents[1] / "tmux" / "tmuxcue.conf"

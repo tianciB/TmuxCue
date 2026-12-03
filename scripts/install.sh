@@ -159,12 +159,20 @@ AI_AFTER="$(PYTHONPATH="$ROOT/src" "$PYTHON_BIN" -m tmuxcue __process-snapshot)"
 PYTHONPATH="$ROOT/src" "$PYTHON_BIN" -m tmuxcue.vscode install
 COMMITTED=1
 
-# Re-emit each existing title. New tmux clients receive it automatically on attach.
+# Force tmux to re-emit each existing title (tmux skips OSC 0 when the value is unchanged).
 if tmux list-sessions >/dev/null 2>&1; then
     while IFS= read -r window; do
         title="$(tmux show-option -w -v -t "$window" @agent_title 2>/dev/null || true)"
-        [ -z "$title" ] || tmux set-option -w -t "$window" @agent_title "$title" >/dev/null 2>&1 || true
+        if [ -n "$title" ]; then
+            canonical="${title% }"
+            tmux set-option -w -t "$window" @agent_title "${canonical} " >/dev/null 2>&1 || true
+            sleep 0.05
+            tmux set-option -w -t "$window" @agent_title "$canonical" >/dev/null 2>&1 || true
+        fi
     done < <(tmux list-windows -a -F '#{session_name}:#{window_index}')
+    while IFS= read -r client; do
+        [ -z "$client" ] || tmux refresh-client -S -t "$client" >/dev/null 2>&1 || true
+    done < <(tmux list-clients -F '#{client_tty}' 2>/dev/null || true)
 fi
 
 echo "TmuxCue installed. Existing tmux and terminal AI processes were left untouched."

@@ -52,6 +52,16 @@ Tmux formats contain no shell interpolation and never use `#(...)`. The updater
 runs outside tmux's redraw path and writes only tmux window options. It never
 opens or writes to `/dev/pts/*` TTY devices.
 
+Because `tmux` caches the last title emitted to each client and skips `OSC 0`
+when `set-titles-string` evaluates to identical bytes, static states (`done`
+and `approval`) are periodically resynced (`TMUXCUE_TITLE_RESYNC_INTERVAL`,
+default `15` seconds) by pulsing `@agent_title` with a trailing space for one
+tick and restoring the canonical title on the next tick. This forces `tmux` to
+re-emit `OSC 0` cleanly through its normal window-option path so outer
+terminals (such as VS Code Remote persistent terminals after reconnection,
+whose buffer replay omits `OSC 0/2` titles) cannot stay stuck on an old moon
+phase while the tmux status line already shows `✅` or `❓`.
+
 No input bytes, signals, attach commands, or process-control commands are sent.
 
 ## State model

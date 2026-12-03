@@ -133,6 +133,9 @@ class IndicatorDaemon:
         self.prompt_grace = max(
             0.0, float(os.environ.get("TMUXCUE_PROMPT_GRACE", "8"))
         )
+        self.title_resync_interval = max(
+            0.0, float(os.environ.get("TMUXCUE_TITLE_RESYNC_INTERVAL", "15"))
+        )
         self.topic_width = int(os.environ.get("TMUXCUE_TOPIC_WIDTH", "38"))
 
         self.tmux = TmuxClient()
@@ -156,6 +159,9 @@ class IndicatorDaemon:
         self.prompts: dict[str, dict] = {}
         self.recent_prompt_events: dict[str, float] = {}
         self.semantic: dict[str, tuple[str, str]] = {}
+        self.title_resync_times: dict[str, float] = {}
+        self.title_resync_pulsed: dict[str, tuple[str, str, str]] = {}
+        self._allow_title_resync = False
         self.last_scan = 0.0
 
     @staticmethod
@@ -489,9 +495,18 @@ class IndicatorDaemon:
         targets: set[str],
         hook_events: dict[tuple[str, str], dict],
         now: float,
+        *,
+        allow_title_resync: bool | None = None,
     ) -> bool:
+        resync_allowed = (
+            self._allow_title_resync
+            if allow_title_resync is None
+            else allow_title_resync
+        )
         tmux_updates: list[tuple[str, str, str, str]] = []
         pending_values: dict[str, tuple[str, str, str]] = {}
+        pending_pulsed: dict[str, tuple[str, str, str] | None] = {}
+        pending_resync_times: dict[str, float | None] = {}
         for target in targets:
             row = self.rows.get(target)
             if row is None:
@@ -508,9 +523,50 @@ class IndicatorDaemon:
                 self.prompts.pop(target, None)
 
             icon, title = self.format_title(row, state, metadata, now)
-            values = (state, icon, title)
+            canonical = (state, icon, title)
+            values = canonical
+            is_static = state in {"done", "approval"} and bool(title)
+
+            if is_static:
+                pulsed_canonical = self.title_resync_pulsed.get(target)
+                if pulsed_canonical == canonical:
+                    if resync_allowed:
+                        # Previous tick pulsed a trailing space so tmux emitted OSC 0;
+                        # restore the clean canonical title on this tick.
+                        values = canonical
+                        pending_pulsed[target] = None
+                    else:
+                        # Keep the pulse across the second pass of the same tick so tmux
+                        # and the outer terminal observe two distinct OSC 0 updates.
+                        values = self.applied.get(target, canonical)
+                elif (
+                    resync_allowed
+                    and self.title_resync_interval > 0
+                    and self.applied.get(target) == canonical
+                    and now - self.title_resync_times.get(target, 0.0)
+                    >= self.title_resync_interval
+                ):
+                    # tmux caches each client's last emitted title and skips OSC 0 when
+                    # set-titles-string evaluates to the same bytes. Pulse a trailing
+                    # space for one tick so reconnected or out-of-sync terminals resync.
+                    values = (state, icon, f"{title} ")
+                    pending_pulsed[target] = canonical
+                    pending_resync_times[target] = now
+                elif self.applied.get(target) != canonical:
+                    pending_pulsed[target] = None
+                    if (
+                        target not in self.applied
+                        and target in self.managed_tmux_windows
+                    ):
+                        pending_resync_times[target] = 0.0
+                    else:
+                        pending_resync_times[target] = now
+            else:
+                pending_pulsed[target] = None
+                pending_resync_times[target] = None
+
             if self.applied.get(target) != values:
-                tmux_updates.append((target, state, icon, title))
+                tmux_updates.append((target, *values))
                 pending_values[target] = values
 
             semantic_value = (state, metadata.label)
@@ -522,6 +578,18 @@ class IndicatorDaemon:
             for target, values in pending_values.items():
                 self.applied[target] = values
                 self.managed_tmux_windows.add(target)
+                if target in pending_pulsed:
+                    pulsed = pending_pulsed[target]
+                    if pulsed is None:
+                        self.title_resync_pulsed.pop(target, None)
+                    else:
+                        self.title_resync_pulsed[target] = pulsed
+                if target in pending_resync_times:
+                    resync_at = pending_resync_times[target]
+                    if resync_at is None:
+                        self.title_resync_times.pop(target, None)
+                    else:
+                        self.title_resync_times[target] = resync_at
             return True
         return False
 
@@ -596,8 +664,12 @@ class IndicatorDaemon:
         prompt_targets = self.poll_prompt_events(now)
         hook_events = self.event_reader.poll(now)
 
-        if self.apply_targets(set(self.rows), hook_events, now):
-            self.tmux.refresh()
+        self._allow_title_resync = not force_metadata
+        try:
+            if self.apply_targets(set(self.rows), hook_events, now):
+                self.tmux.refresh()
+        finally:
+            self._allow_title_resync = False
 
         metadata_targets = (
             self.metadata_due_targets(force_metadata)
@@ -626,6 +698,8 @@ class IndicatorDaemon:
         self.raw_observation_times.pop(target, None)
         self.prompts.pop(target, None)
         self.semantic.pop(target, None)
+        self.title_resync_times.pop(target, None)
+        self.title_resync_pulsed.pop(target, None)
         self.row_identities.pop(target, None)
 
     def run(self, once: bool = False) -> int:
