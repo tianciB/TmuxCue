@@ -7,7 +7,8 @@ import re
 import unicodedata
 
 PHASES = ("🌑", "🌒", "🌓", "🌔", "🌕", "🌖", "🌗", "🌘")
-PRIORITY = {"blocked": 4, "working": 3, "done": 2, "idle": 1}
+BACKGROUND_PHASES = ("⏳", "⌛")
+PRIORITY = {"blocked": 5, "working": 4, "background": 3, "done": 2, "idle": 1}
 
 
 @dataclass(frozen=True)
@@ -144,6 +145,13 @@ def visual_state(raw_state: str, prompt: dict | None, now: float, prompt_grace: 
         if prompt is not None:
             prompt["saw_working"] = True
         return "running"
+    if raw_state == "background":
+        if prompt is not None:
+            if prompt.get("saw_working"):
+                return "background"
+            if now - prompt["at"] < prompt_grace:
+                return "running"
+        return "background"
     if prompt is not None:
         if prompt.get("saw_working"):
             return "done"
@@ -159,6 +167,8 @@ def icon_for(state: str, now: float) -> str:
         return "❓"
     if state == "running":
         return PHASES[int(now) % len(PHASES)]
+    if state == "background":
+        return BACKGROUND_PHASES[int(now) % len(BACKGROUND_PHASES)]
     if state == "done":
         return "✅"
     return ""

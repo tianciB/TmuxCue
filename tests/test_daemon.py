@@ -166,14 +166,14 @@ class DaemonTests(unittest.TestCase):
             "approval",
         )
 
-        # Active swarm workers / background subagents promote an idle pane
-        # (including swarm board overlay) to running and beat a coordinator Stop hook.
+        # Active swarm workers / background subagents put an idle pane
+        # (including swarm board overlay) into background state and beat a Stop hook.
         daemon.runtime_times["a:0"] = 0
         daemon.metadata_resolver.runtime_snapshot = Mock(
             return_value=("subagent_active", now + 3)
         )
         raw_state = daemon.raw_state("a:0", idle_row, metadata, now + 6)
-        self.assertEqual(raw_state, "working")
+        self.assertEqual(raw_state, "background")
         self.assertEqual(
             daemon.resolve_state(
                 idle_row,
@@ -182,17 +182,27 @@ class DaemonTests(unittest.TestCase):
                 {"state": "done", "event": "Stop", "timestamp": now + 5},
                 now + 6,
             ),
+            "background",
+        )
+
+        # When the foreground turn is also actively working alongside swarm workers,
+        # foreground running takes precedence over background.
+        daemon.last_scan = now + 7
+        raw_state = daemon.raw_state("a:0", working_row, metadata, now + 7)
+        self.assertEqual(raw_state, "working")
+        self.assertEqual(
+            daemon.resolve_state(working_row, raw_state, None, None, now + 7),
             "running",
         )
 
-        # Active background command/timer tasks also keep an idle/overlay pane running
-        # even after the turn's Stop hook fired.
+        # Active background command/timer tasks also keep an idle/overlay pane in
+        # background state even after the turn's Stop hook fired.
         daemon.runtime_times["a:0"] = 0
         daemon.metadata_resolver.runtime_snapshot = Mock(
             return_value=("task_active", now + 7)
         )
         raw_state = daemon.raw_state("a:0", idle_row, metadata, now + 9)
-        self.assertEqual(raw_state, "working")
+        self.assertEqual(raw_state, "background")
         self.assertEqual(
             daemon.resolve_state(
                 idle_row,
@@ -201,7 +211,15 @@ class DaemonTests(unittest.TestCase):
                 {"state": "done", "event": "Stop", "timestamp": now + 8},
                 now + 9,
             ),
-            "running",
+            "background",
+        )
+        self.assertEqual(
+            IndicatorDaemon.format_title(idle_row, "background", metadata, 0),
+            ("⏳", "⏳ [tmux] agy/neon-xhigh: topic"),
+        )
+        self.assertEqual(
+            IndicatorDaemon.format_title(idle_row, "background", metadata, 1),
+            ("⌛", "⌛ [tmux] agy/neon-xhigh: topic"),
         )
 
     def test_claude_busy_runtime_promotes_an_idle_native_pane(self):

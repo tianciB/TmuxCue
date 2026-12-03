@@ -68,11 +68,13 @@ No input bytes, signals, attach commands, or process-control commands are sent.
 
 - `approval`: a lifecycle hook or tmux UI indicates an approval request;
 - `running`: a prompt was submitted, a lifecycle event is active, or runtime
-  metadata indicates active work;
+  metadata indicates active foreground work;
+- `background`: the main turn is idle and ready for input, while Agy background
+  tasks or Swarm/subagent workers are still running;
 - `done`: the turn completed or was interrupted, and the agent is waiting for the next prompt.
 
-All three agents use the same final visual mapping (`❓`, the rotating tmux
-moon, or `✅`).
+All three agents share the visual mapping (`❓`, the rotating tmux moon,
+the alternating hourglass `⏳` ↔ `⌛` for background-only work, or `✅`).
 
 For Agy tmux panes, the detector locates the bounded input composer (`---`,
 `>`, `---`) within the non-blank tail, checks the footer below it for
@@ -80,13 +82,14 @@ For Agy tmux panes, the detector locates the bounded input composer (`---`,
 dock entries, active `● [HH:MM:SS] ... running` background task dock entries,
 or a positive `· N subagent(s)` / `· N task(s)` counter, and walks up across
 optional tip, checklist, and queued-message lines above it for an active
-Braille spinner. Because `conversation_summaries.db` can lag behind live main-turn
+Braille spinner. Active foreground indicators take precedence (`working` /
+rotating moon). Because `conversation_summaries.db` can lag behind live main-turn
 TUI state in both directions, the live pane observation is authoritative for
 single-turn running vs. idle, while active non-killed descendant subagents or
 swarm workers (`parent_conversation_id` tree in `conversation_summaries.db`)
 and active background tasks (`CASCADE_RUN_STATUS_IDLE` with `not_fully_idle=1`
-plus a running step in `conversations/<id>.db`) keep the pane `running` even
-while the main turn sleeps or an overlay (`/swarm board` or `/tasks`) hides
+plus a running step in `conversations/<id>.db`) show `background` (`⏳` ↔ `⌛`)
+when the main turn is idle or an overlay (`/swarm board` or `/tasks`) hides
 the composer, and a `WAITING` step in `conversations/<id>.db` (root or active
 descendant) or a visible approval prompt still promotes the pane to `❓`.
 

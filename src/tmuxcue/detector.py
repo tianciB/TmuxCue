@@ -255,11 +255,11 @@ class TmuxDetector:
         return None
 
     @classmethod
-    def agy_footer_is_working(cls, screen_lines: list[str]) -> bool:
-        """Check the active composer footer and status block of an Agy TUI pane."""
+    def agy_footer_state(cls, screen_lines: list[str]) -> str:
+        """Classify an Agy TUI pane footer as 'working', 'background', or 'idle'."""
         nonblank = [line for line in screen_lines if line.strip()][-35:]
         if not nonblank:
-            return False
+            return "idle"
         bounds = cls._agy_composer_bounds(nonblank)
         if bounds is not None:
             upper, lower = bounds
@@ -269,13 +269,7 @@ class TmuxDetector:
                 re.search(pattern, footer, flags=re.I | re.S)
                 for pattern in AGY_WORKING_PATTERNS
             ):
-                return True
-            if AGY_SUBAGENT_COUNT.search(footer) or any(
-                AGY_ACTIVE_SUBAGENT_LINE.match(line)
-                or AGY_ACTIVE_TASK_LINE.match(line)
-                for line in footer_lines
-            ):
-                return True
+                return "working"
             # Walk up across optional queued messages, tip lines, and checklist
             # entries above the composer to find an active Braille spinner.
             cursor = upper - 1
@@ -283,12 +277,18 @@ class TmuxDetector:
             while cursor >= 0 and steps < 12:
                 line = nonblank[cursor]
                 if AGY_SPINNER_LINE.match(line):
-                    return True
+                    return "working"
                 if not AGY_STATUS_SUPPLEMENT.match(line):
                     break
                 cursor -= 1
                 steps += 1
-            return False
+            if AGY_SUBAGENT_COUNT.search(footer) or any(
+                AGY_ACTIVE_SUBAGENT_LINE.match(line)
+                or AGY_ACTIVE_TASK_LINE.match(line)
+                for line in footer_lines
+            ):
+                return "background"
+            return "idle"
 
         tail = nonblank[-12:]
         tail_text = "\n".join(tail)
@@ -296,10 +296,17 @@ class TmuxDetector:
             re.search(pattern, tail_text, flags=re.I | re.S)
             for pattern in AGY_WORKING_PATTERNS
         ):
-            return True
+            return "working"
+        if any(AGY_SPINNER_LINE.match(line) for line in tail[-6:]):
+            return "working"
         if AGY_SUBAGENT_COUNT.search(tail_text):
-            return True
-        return any(AGY_SPINNER_LINE.match(line) for line in tail[-6:])
+            return "background"
+        return "idle"
+
+    @classmethod
+    def agy_footer_is_working(cls, screen_lines: list[str]) -> bool:
+        """Check whether an Agy TUI pane has active foreground or background work."""
+        return cls.agy_footer_state(screen_lines) in {"working", "background"}
 
     def detect_state(self, agent: str, title: str, screen: str) -> str:
         title_text = title or ""
@@ -326,9 +333,7 @@ class TmuxDetector:
             )
             if self.matches_any(approval_patterns, nonblank_tail):
                 return "blocked"
-            if self.agy_footer_is_working(screen_lines):
-                return "working"
-            return "idle"
+            return self.agy_footer_state(screen_lines)
 
         approval_tail = "\n".join(screen_lines[-12:])
         has_approval_dialog = self.matches_any(approval_patterns, approval_tail)

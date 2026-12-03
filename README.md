@@ -8,6 +8,7 @@ TmuxCue shows the live status, model, and topic of Codex, Claude, and Agy CLI se
 |---|---|
 | ❓ | Waiting for approval or user input |
 | 🌑 → 🌘 | Running |
+| ⏳ ↔ ⌛ | Background task or swarm running; prompt ready for input |
 | ✅ | Turn completed or was interrupted; waiting for the next prompt |
 
 Example titles:

@@ -373,15 +373,15 @@ class IndicatorDaemon:
                     self.runtime_times.get(target, now),
                 )
                 return "blocked"
+            if row.state == "working":
+                self.raw_observation_times[target] = self.last_scan
+                return "working"
             if runtime_state in {"subagent_active", "task_active"}:
                 self.raw_observation_times[target] = max(
                     self.runtime_times.get(target, now),
                     self.last_scan,
                 )
-                return "working"
-            if row.state == "working":
-                self.raw_observation_times[target] = self.last_scan
-                return "working"
+                return "background"
             self.raw_observation_times[target] = self.last_scan
             return row.state
         if runtime_state is not None:
@@ -486,7 +486,11 @@ class IndicatorDaemon:
                 return "running"
             return "running" if hook_age < self.prompt_grace else state
         if hook_state == "done":
-            return "running" if raw_state == "working" else "done"
+            if raw_state == "working":
+                return "running"
+            if raw_state == "background":
+                return "background"
+            return "done"
         if hook_state == "ended":
             return ""
         return state
@@ -529,7 +533,7 @@ class IndicatorDaemon:
             if not side_active and metadata.session_id:
                 hook_event = hook_events.get((row.agent, metadata.session_id))
             state = self.resolve_state(row, raw_state, prompt, hook_event, now)
-            if prompt is not None and state in {"done", "approval"}:
+            if prompt is not None and state in {"done", "approval", "background"}:
                 self.prompts.pop(target, None)
 
             icon, title = self.format_title(row, state, metadata, now)

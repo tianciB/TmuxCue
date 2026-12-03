@@ -248,6 +248,22 @@ class DetectorTests(unittest.TestCase):
         )
         self.assertEqual(
             self.detector.detect_state("agy", "build-host", active_swarm),
+            "background",
+        )
+
+        foreground_with_swarm = (
+            "⣾  Working...\n"
+            "────────\n"
+            ">\n"
+            "────────\n"
+            "  ● Swarm(Refactor Plan)  coordinator: @monitor · 6 posts · alt+s board\n"
+            "  ● Agent(worker: Swarm Worker (scout))  Running command · 3m22s\n"
+            "────────\n"
+            "esc to cancel            Gemini 4 Neon · xhigh · 1 subagent(s)\n"
+            + "\n" * 30
+        )
+        self.assertEqual(
+            self.detector.detect_state("agy", "build-host", foreground_with_swarm),
             "working",
         )
 
@@ -262,7 +278,7 @@ class DetectorTests(unittest.TestCase):
         )
         self.assertEqual(
             self.detector.detect_state("agy", "build-host", narrow_active_dock),
-            "working",
+            "background",
         )
 
         idle_swarm_banner_only = (
@@ -307,7 +323,7 @@ class DetectorTests(unittest.TestCase):
         )
         self.assertEqual(
             self.detector.detect_state("agy", "build-host", active_task),
-            "working",
+            "background",
         )
 
         narrow_active_task_dock = (
@@ -321,7 +337,7 @@ class DetectorTests(unittest.TestCase):
         )
         self.assertEqual(
             self.detector.detect_state("agy", "build-host", narrow_active_task_dock),
-            "working",
+            "background",
         )
 
         finished_task_or_zero_count = (

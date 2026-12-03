@@ -7,6 +7,7 @@ import unittest
 from tmuxcue.core import (
     JsonlTail,
     PaneRow,
+    icon_for,
     is_generic_input,
     shorten,
     visual_state,
@@ -39,6 +40,17 @@ class CoreTests(unittest.TestCase):
     def test_blocked_always_wins(self):
         prompt = {"at": time.time(), "saw_working": False}
         self.assertEqual(visual_state("blocked", prompt, time.time(), 8), "approval")
+
+    def test_background_state_and_alternating_hourglass_icon(self):
+        now = time.time()
+        self.assertEqual(visual_state("background", None, now, 8), "background")
+        prompt = {"at": now, "saw_working": False}
+        self.assertEqual(visual_state("background", prompt, now, 8), "running")
+        self.assertEqual(visual_state("working", prompt, now + 1, 8), "running")
+        self.assertEqual(visual_state("background", prompt, now + 2, 8), "background")
+        self.assertEqual(icon_for("background", 0), "⏳")
+        self.assertEqual(icon_for("background", 1), "⌛")
+        self.assertEqual(icon_for("background", 2), "⏳")
 
     def test_shortening_uses_display_width_and_ellipsis(self):
         value = shorten("\u8fd9\u662f\u4e00\u4e2a\u5f88\u957f\u7684\u4e2d\u6587\u7a97\u53e3\u6807\u9898\uff0c\u7528\u4e8e\u9a8c\u8bc1\u622a\u65ad\u6548\u679c", width=16)
