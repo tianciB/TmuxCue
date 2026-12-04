@@ -1228,6 +1228,32 @@ class DaemonTests(unittest.TestCase):
         ).read_text(encoding="utf-8")
         self.assertNotIn("#(", snippet)
 
+    def test_agy_ui_model_change_triggers_immediate_metadata_refresh(self):
+        daemon = IndicatorDaemon()
+        daemon.metadata_interval = 60.0
+        now = time.time()
+        daemon.last_scan = now
+        switched_row = PaneRow(
+            "%2",
+            "work:0",
+            "agy",
+            "idle",
+            "/repo",
+            "",
+            "/dev/pts/4",
+            321,
+            int(now - 100),
+            "/opt/agy/bin/agy --model gemini-4-neon --effort xhigh",
+            ui_model="gemini-4-carbon-high",
+        )
+        daemon.rows = {"work:0": switched_row}
+        daemon.metadata = {
+            "work:0": Metadata("agy", "gemini-4-neon-xhigh", "Audit report", "conv-1")
+        }
+        daemon.metadata_times = {"work:0": now}
+
+        self.assertEqual(daemon.metadata_due_targets(force_metadata=False), {"work:0"})
+
 
 if __name__ == "__main__":
     unittest.main()

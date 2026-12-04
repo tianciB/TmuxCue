@@ -15,8 +15,10 @@ from tmuxcue.agy import (
     agy_open_conversation_ids,
     agy_runtime_snapshot,
     agy_state_dir,
+    agy_transcript_model,
     latest_agy_input,
     load_agy_conversation,
+    normalize_agy_model,
     parse_timestamp,
 )
 from tmuxcue.core import PaneRow
@@ -93,6 +95,16 @@ class AgySessionTests(unittest.TestCase):
         self.assertEqual(
             agy_model_from_command("agy --model=agy-inline"),
             "agy-inline",
+        )
+        self.assertEqual(
+            agy_model_from_command(
+                "/opt/agy/bin/agy --model gemini-4-carbon --effort high"
+            ),
+            "gemini-4-carbon-high",
+        )
+        self.assertEqual(
+            normalize_agy_model("Gemini 4 Carbon (High)"),
+            "gemini-4-carbon-high",
         )
         self.assertEqual(
             agy_conversation_from_command(f"agy --resume={CONV_TWO}"),
@@ -548,6 +560,71 @@ class AgySessionTests(unittest.TestCase):
                 encoding="utf-8",
             )
             self.assertEqual(agy_configured_model(state_dir), "agy-default-model")
+            (state_dir / "settings.json").write_text(
+                json.dumps({"model": "Gemini 4 Carbon (High)"}),
+                encoding="utf-8",
+            )
+            self.assertEqual(agy_configured_model(state_dir), "gemini-4-carbon-high")
+
+    def test_transcript_model_tracks_planner_and_system_settings_only(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state_dir = Path(directory) / ".gemini/antigravity-cli"
+            logs_dir = (
+                state_dir / "brain" / CONV_ONE / ".system_generated" / "logs"
+            )
+            logs_dir.mkdir(parents=True)
+            transcript = logs_dir / "transcript.jsonl"
+            transcript.write_text(
+                "\n".join(
+                    [
+                        json.dumps(
+                            {
+                                "type": "PLANNER_RESPONSE",
+                                "model": "gemini-4-neon-xhigh",
+                                "created_at": "2026-12-03T08:35:50Z",
+                            }
+                        ),
+                        json.dumps(
+                            {
+                                "type": "USER_INPUT",
+                                "created_at": "2026-12-04T06:30:00Z",
+                                "content": (
+                                    "<USER_REQUEST>\n"
+                                    "Explain <USER_SETTINGS_CHANGE>\n"
+                                    "The user changed setting `Model Selection` from X to Fake Model.\n"
+                                    "</USER_REQUEST>\n"
+                                ),
+                            }
+                        ),
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            model, ts = agy_transcript_model(state_dir, CONV_ONE)
+            self.assertEqual(model, "gemini-4-neon-xhigh")
+            self.assertGreater(ts, 0)
+
+            with transcript.open("a", encoding="utf-8") as stream:
+                stream.write(
+                    json.dumps(
+                        {
+                            "type": "USER_INPUT",
+                            "created_at": "2026-12-04T06:33:49Z",
+                            "content": (
+                                "<USER_REQUEST>\ncontinue\n</USER_REQUEST>\n"
+                                "<USER_SETTINGS_CHANGE>\n"
+                                "The user changed setting `Model Selection` from "
+                                "Gemini 4 Neon (XHigh) to Gemini 4 Carbon (High). "
+                                "No need to comment on this change.\n"
+                                "</USER_SETTINGS_CHANGE>"
+                            ),
+                        }
+                    )
+                    + "\n"
+                )
+            model, _ = agy_transcript_model(state_dir, CONV_ONE)
+            self.assertEqual(model, "gemini-4-carbon-high")
 
 
 class AgyBindingTests(unittest.TestCase):
@@ -672,6 +749,155 @@ class AgyBindingTests(unittest.TestCase):
             self.assertEqual(metadata.session_id, "")
             self.assertEqual(metadata.model, "neon-xhigh")
             self.assertEqual(metadata.topic, "my-project")
+
+    def test_mid_session_model_switch_is_isolated_per_pane_and_survives_overlays(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            home = root / "home"
+            state_dir = home / ".gemini/antigravity-cli"
+            (state_dir / "presence").mkdir(parents=True)
+            lock_one = state_dir / "presence" / f"{CONV_ONE}.lock"
+            lock_two = state_dir / "presence" / f"{CONV_TWO}.lock"
+            lock_one.touch()
+            lock_two.touch()
+            (state_dir / "settings.json").write_text(
+                json.dumps({"model": "Gemini 4 Carbon (High)"}),
+                encoding="utf-8",
+            )
+            create_summaries_db(
+                state_dir / "conversation_summaries.db",
+                [
+                    (
+                        CONV_ONE,
+                        "Switched pane",
+                        "Switched pane",
+                        '["file:///repo-a"]',
+                        "CASCADE_RUN_STATUS_IDLE",
+                        0,
+                        0,
+                        "2026-12-04 06:35:00+00:00",
+                        "2026-12-04 06:34:00+00:00",
+                    ),
+                    (
+                        CONV_TWO,
+                        "Unchanged sibling pane",
+                        "Unchanged sibling pane",
+                        '["file:///repo-b"]',
+                        "CASCADE_RUN_STATUS_IDLE",
+                        0,
+                        0,
+                        "2026-12-04 06:35:00+00:00",
+                        "2026-12-04 06:34:00+00:00",
+                    ),
+                ],
+            )
+            proc = root / "proc"
+            for pid, lock in ((321, lock_one), (654, lock_two)):
+                fd = proc / f"{pid}/fd"
+                fd.mkdir(parents=True)
+                (fd / "18").symlink_to(lock)
+
+            resolver = MetadataResolver(home=home, proc_root=proc)
+            switched_row = PaneRow(
+                "%2",
+                "pane-a:0",
+                "agy",
+                "idle",
+                "/repo-a",
+                "host",
+                "/dev/pts/4",
+                321,
+                1_796_288_000,
+                "/opt/agy/bin/agy --model gemini-4-neon --effort xhigh",
+                ui_model="gemini-4-carbon-high",
+            )
+            sibling_row = PaneRow(
+                "%3",
+                "pane-b:0",
+                "agy",
+                "idle",
+                "/repo-b",
+                "host",
+                "/dev/pts/7",
+                654,
+                1_796_288_000,
+                "/opt/agy/bin/agy --model gemini-4-neon --effort xhigh",
+                ui_model="gemini-4-neon-xhigh",
+            )
+
+            meta_one = resolver.resolve(switched_row, hook_events={})
+            meta_two = resolver.resolve(sibling_row, hook_events={})
+            self.assertEqual(meta_one.model, "gemini-4-carbon-high")
+            self.assertEqual(meta_two.model, "gemini-4-neon-xhigh")
+
+            # Opening an overlay hides the footer (ui_model=""), preserving the switched model.
+            overlay_row = PaneRow(
+                "%2",
+                "pane-a:0",
+                "agy",
+                "idle",
+                "/repo-a",
+                "host",
+                "/dev/pts/4",
+                321,
+                1_796_288_000,
+                "/opt/agy/bin/agy --model gemini-4-neon --effort xhigh",
+                ui_model="",
+            )
+            self.assertEqual(
+                resolver.resolve(overlay_row, hook_events={}).model,
+                "gemini-4-carbon-high",
+            )
+
+            # A narrow pane without UI footer falls back to current-process transcript updates,
+            # while a resumed process ignores older pre-launch transcript models.
+            logs_two = (
+                state_dir / "brain" / CONV_TWO / ".system_generated" / "logs"
+            )
+            logs_two.mkdir(parents=True)
+            (logs_two / "transcript.jsonl").write_text(
+                json.dumps(
+                    {
+                        "type": "PLANNER_RESPONSE",
+                        "model": "gemini-4-neon-xhigh",
+                        "created_at": "2026-12-03T08:00:00Z",
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            resumed_narrow_row = PaneRow(
+                "%4",
+                "pane-c:0",
+                "agy",
+                "idle",
+                "/repo-b",
+                "host",
+                "/dev/pts/9",
+                654,
+                int(parse_timestamp("2026-12-04T06:00:00Z")),
+                "/opt/agy/bin/agy --model gemini-4-carbon --effort high -c",
+                ui_model="",
+            )
+            self.assertEqual(
+                resolver.resolve(resumed_narrow_row, hook_events={}).model,
+                "gemini-4-carbon-high",
+            )
+            with (logs_two / "transcript.jsonl").open("a", encoding="utf-8") as stream:
+                stream.write(
+                    json.dumps(
+                        {
+                            "type": "PLANNER_RESPONSE",
+                            "model": "gemini-4-neon-xhigh",
+                            "created_at": "2026-12-04T06:30:00Z",
+                        }
+                    )
+                    + "\n"
+                )
+            self.assertEqual(
+                resolver.resolve(resumed_narrow_row, hook_events={}).model,
+                "gemini-4-neon-xhigh",
+            )
 
 
 if __name__ == "__main__":

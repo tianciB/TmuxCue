@@ -19,8 +19,10 @@ from .agy import (
     agy_open_conversation_ids,
     agy_runtime_snapshot,
     agy_state_dir,
+    agy_transcript_model,
     latest_agy_input,
     load_agy_conversation,
+    normalize_agy_model,
 )
 from .core import Metadata, PaneRow, clean_text, is_generic_input, shorten
 from .processes import ProcessInfo, ProcessSnapshot, discover_agent_processes
@@ -78,6 +80,7 @@ class MetadataResolver:
         self._process_snapshot: ProcessSnapshot = {}
         self._process_snapshot_at = 0.0
         self._agy_state_dirs: dict[str, Path] = {}
+        self._agy_ui_models: dict[tuple[int, int, str], tuple[str, float]] = {}
 
     def run(self, *args: str, timeout: float = 5) -> str:
         return self.command(tuple(args), timeout)
@@ -130,6 +133,7 @@ class MetadataResolver:
                 row.tty,
                 process,
                 hook_events or {},
+                ui_model=row.ui_model,
             )
             fallback_subject = Path(cwd).name if cwd else row.subject
             topic = shorten(topic or fallback_subject, self.topic_width)
@@ -392,8 +396,11 @@ class MetadataResolver:
         tty: str,
         process: ProcessInfo | None,
         hook_events: dict[tuple[str, str], dict],
+        *,
+        ui_model: str = "",
     ) -> tuple[str, str, str]:
         pid = process[0] if process else 0
+        started_at = process[1] if process else 0
         command = process[2] if process else ""
         state_dir = agy_state_dir(
             self.home,
@@ -401,7 +408,6 @@ class MetadataResolver:
             proc_root=self.proc_root,
             uid=self.uid,
         )
-        model = agy_model_from_command(command) or agy_configured_model(state_dir)
 
         session_id = ""
         open_ids = agy_open_conversation_ids(
@@ -427,6 +433,46 @@ class MetadataResolver:
             session_id = agy_bound_conversation_id(hook_events, process, tty)
         if not session_id and command:
             session_id = agy_conversation_from_command(command)
+
+        command_model = agy_model_from_command(command)
+        cache_key = (pid, started_at, session_id or tty)
+        clean_ui_model = normalize_agy_model(ui_model)
+        if clean_ui_model:
+            previous_ui = self._agy_ui_models.get(cache_key)
+            if previous_ui is None or previous_ui[0] != clean_ui_model:
+                self._agy_ui_models[cache_key] = (clean_ui_model, time.time())
+                if len(self._agy_ui_models) > 256:
+                    newest = sorted(
+                        self._agy_ui_models.items(),
+                        key=lambda entry: entry[1][1],
+                        reverse=True,
+                    )[:128]
+                    self._agy_ui_models = dict(newest)
+
+        transcript_model, transcript_time = (
+            agy_transcript_model(state_dir, session_id) if session_id else ("", 0.0)
+        )
+        transcript_is_current = bool(transcript_model) and (
+            not command_model
+            or started_at <= 0
+            or transcript_time <= 0
+            or transcript_time >= started_at
+        )
+        cached_ui_model, cached_ui_time = self._agy_ui_models.get(
+            cache_key, ("", 0.0)
+        )
+        if clean_ui_model:
+            model = clean_ui_model
+        elif transcript_is_current and transcript_time >= cached_ui_time:
+            model = transcript_model
+        elif cached_ui_model:
+            model = cached_ui_model
+        elif command_model:
+            model = command_model
+        elif transcript_model:
+            model = transcript_model
+        else:
+            model = agy_configured_model(state_dir)
 
         topic = ""
         if session_id:

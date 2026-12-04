@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 from typing import Callable
 
+from .agy import normalize_agy_model
 from .core import PaneRow, PRIORITY
 from .metadata import default_command
 from .processes import ProcessSnapshot, discover_agent_processes
@@ -70,6 +71,23 @@ AGY_PROMPT = re.compile(r"^\s*>(?:\s|$)")
 AGY_SEPARATOR = re.compile(r"^[─━]{3,}$")
 AGY_STATUS_SUPPLEMENT = re.compile(
     r"^\s*(?:└\s*Tip:|⎿|✓|●|○|▸|•)",
+)
+AGY_EFFORT_LEVELS = {"minimal", "low", "medium", "high", "xhigh", "max"}
+AGY_LEFT_HINT_PREFIX = re.compile(
+    r"^(?:\?\s+for\s+shortcuts|esc\s+to\s+(?:cancel|interrupt)|ctrl\+c\s+to\s+interrupt|press\s+.+?\s+to\s+edit\s+queued\s+messages)\s*",
+    re.I,
+)
+AGY_NON_MODEL_STATUS = re.compile(
+    r"\b(?:subagent|task)\(s\)|^(?:ai\s+credits|available\s+ai\s+credits|quota|initializing)\b",
+    re.I,
+)
+AGY_KNOWN_MODEL_PREFIX = re.compile(
+    r"^(?:gemini|claude|gpt|orchestrator|auto)\b",
+    re.I,
+)
+AGY_SLUG_MODEL = re.compile(
+    r"^[a-z0-9]+(?:[._:-][a-z0-9]+)+$",
+    re.I,
 )
 
 CLAUDE_ACTIVITY = re.compile(
@@ -161,6 +179,11 @@ class TmuxDetector:
                 started_at,
                 cmdline,
                 side_active=self.side_conversation_active(screen),
+                ui_model=(
+                    self.agy_footer_model(screen.splitlines())
+                    if agent == "agy"
+                    else ""
+                ),
             )
             previous = selected.get(window)
             if previous is None or PRIORITY.get(state, 0) > PRIORITY.get(previous.state, 0):
@@ -302,6 +325,69 @@ class TmuxDetector:
         if AGY_SUBAGENT_COUNT.search(tail_text):
             return "background"
         return "idle"
+
+    @classmethod
+    def agy_footer_model(cls, screen_lines: list[str]) -> str:
+        """Extract the normalized active model slug from a bounded Agy TUI footer."""
+        nonblank = [line for line in screen_lines if line.strip()][-35:]
+        if not nonblank:
+            return ""
+        bounds = cls._agy_composer_bounds(nonblank)
+        if bounds is None:
+            return ""
+        _upper, lower = bounds
+        footer_lines = nonblank[lower + 1 :]
+        if not footer_lines:
+            return ""
+
+        after_dock = footer_lines
+        for index in range(len(footer_lines) - 1, -1, -1):
+            if AGY_SEPARATOR.fullmatch(footer_lines[index].strip()):
+                after_dock = footer_lines[index + 1 :]
+                break
+        candidates = [
+            line.strip()
+            for line in after_dock
+            if line.strip()
+            and not AGY_SEPARATOR.fullmatch(line.strip())
+            and not AGY_STATUS_SUPPLEMENT.match(line)
+        ]
+        if not candidates:
+            return ""
+
+        stripped = AGY_LEFT_HINT_PREFIX.sub("", candidates[-1]).strip()
+        if not stripped:
+            return ""
+        right_column = re.split(r"\s{2,}", stripped)[-1].strip()
+        if not right_column or AGY_LEFT_HINT_PREFIX.fullmatch(right_column):
+            return ""
+
+        parts = [
+            part.strip()
+            for part in re.split(r"\s+[\u00b7\u2022]\s+", right_column)
+            if part.strip()
+        ]
+        if not parts:
+            return ""
+        head = parts[0]
+        if head.startswith("/") or AGY_NON_MODEL_STATUS.search(head):
+            return ""
+        effort = (
+            parts[1].lower()
+            if len(parts) >= 2 and parts[1].lower() in AGY_EFFORT_LEVELS
+            else ""
+        )
+        has_valid_shape = (
+            bool(AGY_KNOWN_MODEL_PREFIX.match(head))
+            or bool(AGY_SLUG_MODEL.fullmatch(head))
+            or (
+                bool(effort)
+                and bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 ._:-]{0,48}", head))
+            )
+        )
+        if not has_valid_shape:
+            return ""
+        return normalize_agy_model(head, effort)
 
     @classmethod
     def agy_footer_is_working(cls, screen_lines: list[str]) -> bool:

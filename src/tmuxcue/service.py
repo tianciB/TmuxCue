@@ -188,6 +188,7 @@ class IndicatorDaemon:
             row.pid,
             row.started_at,
             row.side_active,
+            row.ui_model,
         )
 
     def scan(self) -> None:
@@ -658,6 +659,7 @@ class IndicatorDaemon:
             if (
                 force_metadata
                 or metadata is None
+                or (row.ui_model and row.ui_model != metadata.model)
                 or (unmatched_prompt and row.agent == "codex")
                 or now - self.metadata_times.get(target, 0) >= interval
             ):

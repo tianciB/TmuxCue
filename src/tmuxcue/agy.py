@@ -15,6 +15,10 @@ from .processes import ProcessInfo, read_process_environment_value
 
 UUID_RE = re.compile(r"\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b", re.I)
 FULL_UUID_RE = re.compile(r"^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$", re.I)
+AGY_MODEL_SETTING_RE = re.compile(
+    r"<USER_SETTINGS_CHANGE>\s*The user changed setting `Model Selection` from .*? to ([^\r\n.]+)\.",
+    re.S,
+)
 
 ACTIVE_STEP_STATUSES = {1, 2, 8, 11}  # PENDING, RUNNING, GENERATING, QUEUED
 WAITING_STEP_STATUS = 9  # WAITING (for user approval)
@@ -195,17 +199,38 @@ def agy_conversation_from_command(command: str) -> str:
     return ""
 
 
+def normalize_agy_model(value: str, effort: str = "") -> str:
+    text = (value or "").strip()
+    if not text:
+        return ""
+    if not re.search(r"[\s()\u00b7\u2022]", text):
+        slug = text
+    else:
+        slug = re.sub(r"[\s()\u00b7\u2022]+", "-", text.lower()).strip("-")
+        slug = re.sub(r"-{2,}", "-", slug)
+    clean_effort = re.sub(r"[^a-z0-9]+", "-", (effort or "").strip().lower()).strip("-")
+    if clean_effort and slug and not slug.lower().endswith(f"-{clean_effort}"):
+        slug = f"{slug}-{clean_effort}"
+    return slug
+
+
 def agy_model_from_command(command: str) -> str:
     try:
         arguments = shlex.split(command)
     except ValueError:
         return ""
+    model = ""
+    effort = ""
     for index, value in enumerate(arguments):
         if value == "--model" and index + 1 < len(arguments):
-            return arguments[index + 1].strip()
-        if value.startswith("--model="):
-            return value.split("=", 1)[1].strip()
-    return ""
+            model = arguments[index + 1].strip()
+        elif value.startswith("--model="):
+            model = value.split("=", 1)[1].strip()
+        elif value == "--effort" and index + 1 < len(arguments):
+            effort = arguments[index + 1].strip()
+        elif value.startswith("--effort="):
+            effort = value.split("=", 1)[1].strip()
+    return normalize_agy_model(model, effort) if model else ""
 
 
 def agy_configured_model(state_dir: Path) -> str:
@@ -219,12 +244,88 @@ def agy_configured_model(state_dir: Path) -> str:
     for key in ("model", "defaultModel"):
         value = data.get(key)
         if isinstance(value, str) and value.strip():
-            return value.strip()
+            return normalize_agy_model(value)
         if isinstance(value, dict) and isinstance(value.get("name"), str):
             candidate = value["name"].strip()
             if candidate:
-                return candidate
+                return normalize_agy_model(candidate)
     return ""
+
+
+def agy_transcript_model(
+    state_dir: Path,
+    conversation_id: str,
+) -> tuple[str, float]:
+    if not conversation_id or not FULL_UUID_RE.fullmatch(conversation_id):
+        return "", 0.0
+    transcript = (
+        Path(state_dir)
+        / "brain"
+        / conversation_id
+        / ".system_generated"
+        / "logs"
+        / "transcript.jsonl"
+    )
+    if not transcript.is_file():
+        return "", 0.0
+    chunk_size = 524_288
+    try:
+        file_mtime = transcript.stat().st_mtime
+        with transcript.open("rb") as stream:
+            offset = stream.seek(0, os.SEEK_END)
+            while offset > 0:
+                read_start = max(0, offset - chunk_size)
+                stream.seek(read_start)
+                raw = stream.read(offset - read_start)
+                first_newline = raw.find(b"\n") if read_start > 0 else -1
+                if read_start > 0 and 0 <= first_newline < len(raw) - 1:
+                    body = raw[first_newline + 1 :]
+                    next_offset = read_start + first_newline + 1
+                else:
+                    body = raw
+                    next_offset = read_start
+                model = ""
+                timestamp = 0.0
+                for raw_line in body.splitlines():
+                    if not raw_line.strip():
+                        continue
+                    try:
+                        item = json.loads(raw_line)
+                    except (json.JSONDecodeError, UnicodeDecodeError):
+                        continue
+                    if not isinstance(item, dict):
+                        continue
+                    candidate = ""
+                    step_type = item.get("type")
+                    if step_type == "PLANNER_RESPONSE" and isinstance(item.get("model"), str):
+                        candidate = normalize_agy_model(item["model"])
+                    elif step_type == "USER_INPUT" and isinstance(item.get("content"), str):
+                        content = item["content"]
+                        metadata_tail = (
+                            content.rsplit("</USER_REQUEST>", 1)[1]
+                            if "</USER_REQUEST>" in content
+                            else ""
+                        )
+                        match = AGY_MODEL_SETTING_RE.search(metadata_tail)
+                        if match:
+                            selected = match.group(1).strip()
+                            if selected.lower() != "none":
+                                candidate = normalize_agy_model(selected)
+                    if candidate:
+                        model = candidate
+                        timestamp = (
+                            parse_timestamp(item.get("created_at"))
+                            or parse_timestamp(item.get("timestamp"))
+                            or file_mtime
+                        )
+                if model:
+                    return model, timestamp
+                if next_offset >= offset:
+                    next_offset = read_start
+                offset = next_offset
+    except OSError:
+        return "", 0.0
+    return "", 0.0
 
 
 def agy_bound_conversation_id(

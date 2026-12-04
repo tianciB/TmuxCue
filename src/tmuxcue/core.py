@@ -24,6 +24,7 @@ class PaneRow:
     started_at: int = 0
     cmdline: str = ""
     side_active: bool = False
+    ui_model: str = ""
 
 
 @dataclass(frozen=True)

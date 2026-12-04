@@ -104,6 +104,7 @@ class DetectorTests(unittest.TestCase):
         self.assertEqual(rows["s:0"].pid, 202)
         self.assertEqual(rows["s:0"].agent, "agy")
         self.assertEqual(rows["s:0"].state, "working")
+        self.assertEqual(rows["s:0"].ui_model, "gemini-4-neon-xhigh")
 
     def test_braille_title_is_working(self):
         self.assertEqual(self.detector.detect_state("codex", "⠙ Codex", ""), "working")
@@ -386,6 +387,80 @@ class DetectorTests(unittest.TestCase):
 
     def test_plain_prompt_is_idle(self):
         self.assertEqual(self.detector.detect_state("codex", "repo", "› next prompt"), "idle")
+
+    def test_agy_footer_model_extraction_and_non_model_rejection(self):
+        self.assertEqual(
+            self.detector.agy_footer_model(
+                [
+                    "────────",
+                    ">",
+                    "────────",
+                    "esc to cancel          Gemini 4 Carbon · high",
+                ]
+            ),
+            "gemini-4-carbon-high",
+        )
+        self.assertEqual(
+            self.detector.agy_footer_model(
+                [
+                    "────────",
+                    ">",
+                    "────────",
+                    "  ● [06:37:48] pytest -q ... running",
+                    "────────",
+                    "? for shortcuts          Gemini 4 Carbon · high · 1 task(s) · /tasks",
+                ]
+            ),
+            "gemini-4-carbon-high",
+        )
+        self.assertEqual(
+            self.detector.agy_footer_model(
+                [
+                    "────────",
+                    ">",
+                    "────────",
+                    "? for shortcuts          Gemini 3.1 Flash Lite · 2 subagent(s)",
+                ]
+            ),
+            "gemini-3.1-flash-lite",
+        )
+        self.assertEqual(
+            self.detector.agy_footer_model(
+                [
+                    "────────",
+                    ">",
+                    "────────",
+                    "? for shortcuts          custom-gateway-v2 · xhigh",
+                ]
+            ),
+            "custom-gateway-v2-xhigh",
+        )
+        # Prose above composer must never be read as the footer model.
+        self.assertEqual(
+            self.detector.agy_footer_model(
+                [
+                    "Switched from Gemini 4 Neon · xhigh to another profile.",
+                    "────────",
+                    ">",
+                    "────────",
+                    "? for shortcuts",
+                ]
+            ),
+            "",
+        )
+        for non_model_footer in (
+            "? for shortcuts",
+            "esc to cancel",
+            "  Press up to edit queued messages",
+            "? for shortcuts          1 task(s) · /tasks",
+            "? for shortcuts          AI Credits: 500",
+        ):
+            self.assertEqual(
+                self.detector.agy_footer_model(
+                    ["────────", ">", "────────", non_model_footer]
+                ),
+                "",
+            )
 
 
 if __name__ == "__main__":
