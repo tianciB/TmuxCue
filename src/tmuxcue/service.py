@@ -453,7 +453,7 @@ class IndicatorDaemon:
             if event_state == "running":
                 return "running"
             if event_state == "done":
-                return "done"
+                return "background" if raw_state == "background" else "done"
             if event_state == "ended":
                 return ""
 
@@ -461,7 +461,7 @@ class IndicatorDaemon:
         runtime_event_time = self.runtime_event_times.get(row.window, 0.0)
         if (
             row.agent != "agy"
-            and raw_state != "blocked"
+            and raw_state not in {"blocked", "background"}
             and runtime_state in {"idle", "aborted"}
             and runtime_event_time > 0
             and runtime_event_time >= event_timestamp

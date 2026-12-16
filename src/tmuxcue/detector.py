@@ -107,6 +107,37 @@ SIDE_CONTEXT = re.compile(
     r"(?:\s|·|$)",
     re.I,
 )
+CODEX_PROMPT = re.compile(r"^\s*›(?:\s|$)")
+CODEX_SEPARATOR = re.compile(r"^[─━]{3,}$")
+CODEX_JOINED_SEPARATOR = re.compile(r"^([─━]{3,})(.+)$")
+CODEX_BACKGROUND_STATUS_LINE = re.compile(
+    r"^\s*(?:[•◦·]\s+)?"
+    r"[1-9]\d*\s+background\s+terminal(?:\(s\)|s)?\s+running"
+    r"(?:\s*[·•]\s*/ps\s+to\s+view(?:\s*[·•]\s*/stop\s+to\s+close)?)?"
+    r"\s*$",
+    re.I,
+)
+CODEX_BACKGROUND_STATUS_STRICT = re.compile(
+    r"^\s*(?:[•◦·]\s+)?"
+    r"[1-9]\d*\s+background\s+terminal(?:\(s\)|s)?\s+running"
+    r"\s*[·•]\s*/ps\s+to\s+view(?:\s*[·•]\s*/stop\s+to\s+close)?"
+    r"\s*$",
+    re.I,
+)
+CODEX_BACKGROUND_FOOTER = re.compile(
+    r"(?:^\s*|[·•]\s*|\s{2,})"
+    r"[1-9]\d*\s+background\s+terminal(?:\(s\)|s)?\s+running"
+    r"(?:\s*[·•]\s*/ps\s+to\s+view(?:\s*[·•]\s*/stop\s+to\s+close)?)?"
+    r"(?:\s*[·•]|\s*$)",
+    re.I,
+)
+CODEX_BACKGROUND_FOOTER_STRICT = re.compile(
+    r"(?:^\s*|[·•]\s*|\s{2,})"
+    r"[1-9]\d*\s+background\s+terminal(?:\(s\)|s)?\s+running"
+    r"\s*[·•]\s*/ps\s+to\s+view(?:\s*[·•]\s*/stop\s+to\s+close)?"
+    r"(?:\s*[·•]|\s*$)",
+    re.I,
+)
 
 
 class TmuxDetector:
@@ -230,6 +261,80 @@ class TmuxDetector:
             SIDE_CONTEXT.search(line)
             for line in (screen or "").splitlines()[-20:]
         )
+
+    @staticmethod
+    def _split_codex_lines(screen_lines: list[str]) -> list[str]:
+        """Split full-width horizontal rules joined by `tmux capture-pane -J`."""
+        logical: list[str] = []
+        for line in screen_lines:
+            stripped = line.strip()
+            if not stripped:
+                continue
+            match = CODEX_JOINED_SEPARATOR.match(stripped)
+            if match:
+                logical.append(match.group(1))
+                remainder = match.group(2)
+                if remainder.strip():
+                    logical.append(remainder)
+            else:
+                logical.append(line)
+        return logical[-35:]
+
+    @staticmethod
+    def _codex_composer_bounds(nonblank: list[str]) -> tuple[int, int] | None:
+        """Locate the last bounded Codex input composer (`---`, `›`, `---`)."""
+        for index in range(len(nonblank) - 1, -1, -1):
+            if not CODEX_PROMPT.match(nonblank[index]):
+                continue
+            upper = index - 1
+            while upper >= 0 and not CODEX_SEPARATOR.fullmatch(nonblank[upper].strip()):
+                if index - upper >= 6:
+                    upper = -1
+                    break
+                upper -= 1
+            if upper < 0:
+                continue
+            lower = index + 1
+            while lower < len(nonblank) and not CODEX_SEPARATOR.fullmatch(nonblank[lower].strip()):
+                if lower - index >= 6:
+                    lower = len(nonblank)
+                    break
+                lower += 1
+            if lower < len(nonblank):
+                return upper, lower
+        return None
+
+    @classmethod
+    def codex_footer_has_background_work(cls, screen_lines: list[str]) -> bool:
+        """Detect active Codex background terminals from the bounded composer/footer."""
+        nonblank = cls._split_codex_lines(screen_lines)
+        if not nonblank:
+            return False
+        bounds = cls._codex_composer_bounds(nonblank)
+        if bounds is not None:
+            upper, lower = bounds
+            if any(
+                CODEX_BACKGROUND_FOOTER.search(line)
+                for line in nonblank[lower + 1 :]
+            ):
+                return True
+            return upper > 0 and bool(
+                CODEX_BACKGROUND_STATUS_LINE.match(nonblank[upper - 1])
+            )
+
+        tail = nonblank[-8:]
+        for index in range(len(tail) - 1, -1, -1):
+            if not CODEX_PROMPT.match(tail[index]):
+                continue
+            if index > 0 and CODEX_BACKGROUND_STATUS_STRICT.match(tail[index - 1]):
+                return True
+            if any(
+                CODEX_BACKGROUND_FOOTER_STRICT.search(line)
+                for line in tail[index + 1 :]
+            ):
+                return True
+            return False
+        return False
 
     @staticmethod
     def claude_footer_is_working(screen: str) -> bool:
@@ -434,4 +539,6 @@ class TmuxDetector:
         working_tail = "\n".join(screen_lines[-12:])
         if self.matches_any(working_patterns, working_tail):
             return "working"
+        if agent == "codex" and self.codex_footer_has_background_work(screen_lines):
+            return "background"
         return "idle"

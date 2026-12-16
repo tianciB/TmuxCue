@@ -70,7 +70,8 @@ No input bytes, signals, attach commands, or process-control commands are sent.
 - `running`: a prompt was submitted, a lifecycle event is active, or runtime
   metadata indicates active foreground work;
 - `background`: the main turn is idle and ready for input, while Agy background
-  tasks or Swarm/subagent workers are still running;
+  tasks / Swarm / subagent workers or Codex background terminals are still
+  running;
 - `done`: the turn completed or was interrupted, and the agent is waiting for the next prompt.
 
 All three agents share the visual mapping (`❓`, the rotating tmux moon,
@@ -110,13 +111,19 @@ inspection or persistent data. Existing scan/runtime/hook timestamps resolve
 fresh activity against older idle/Stop evidence and still allow newer
 completion or approval to supersede a stale scan.
 
-Codex Goal state is distinct from turn state and detached background terminal
-state. An exact Goal status of `active` is current working evidence even while
-the thread is between continuation turns. `blocked` maps to approval;
-`paused`, `complete`, `usage_limited`, and `budget_limited` map to done.
-Ordinary rollout `task_started` evidence cannot promote an idle pane unless
-the native pane also shows work, which prevents stale rollout events from
-reviving completed non-Goal sessions.
+Codex Goal state is distinct from turn state and background terminal state. An
+exact Goal status of `active` is current working evidence even while the thread
+is between continuation turns. `blocked` maps to approval; `paused`, `complete`,
+`usage_limited`, and `budget_limited` map to done (unless the live Codex pane
+still reports active background terminals). When the foreground turn is idle and
+the bounded Codex composer/footer reports one or more active background
+terminals (`N background terminal(s) running`, handling `tmux capture-pane -J`
+joined horizontal rules while ignoring zero counts, empty `/ps` messages, and
+transcript prose), the pane maps to `background` (`⏳` ↔ `⌛`) while yielding to
+foreground working evidence, approval dialogs, and active/blocked Goals.
+Ordinary rollout `task_started` evidence cannot promote an idle pane unless the
+native pane also shows work, which prevents stale rollout events from reviving
+completed non-Goal sessions.
 
 A current Codex tmux observation is authoritative over an older blocked Goal.
 A visible approval dialog remains blocked, while a current native working

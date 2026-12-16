@@ -605,6 +605,82 @@ class DaemonTests(unittest.TestCase):
             "done",
         )
 
+    def test_codex_background_terminal_resolves_to_background_and_yields_to_goal_or_prompt(self):
+        daemon = IndicatorDaemon()
+        now = time.time()
+        daemon.last_scan = now
+        bg_row = PaneRow(
+            "%1",
+            "s:0",
+            "codex",
+            "background",
+            "/repo",
+            "",
+            "/dev/pts/1",
+        )
+        metadata = Metadata("codex", "gpt-5.6-sol", "topic", "session")
+        daemon.metadata_resolver.runtime_snapshot = Mock(
+            return_value=("idle", now + 1)
+        )
+
+        raw_state = daemon.raw_state("s:0", bg_row, metadata, now)
+
+        self.assertEqual(raw_state, "background")
+        # Turn-level idle rollout and Stop hooks must not overwrite live background work.
+        self.assertEqual(
+            daemon.resolve_state(
+                bg_row,
+                raw_state,
+                None,
+                {"state": "done", "event": "Stop", "timestamp": now - 1},
+                now,
+            ),
+            "background",
+        )
+        self.assertEqual(
+            daemon.resolve_state(
+                bg_row,
+                raw_state,
+                None,
+                {"state": "done", "event": "Stop", "timestamp": now + 1},
+                now + 1,
+            ),
+            "background",
+        )
+        self.assertEqual(
+            IndicatorDaemon.format_title(bg_row, "background", metadata, 0),
+            ("⏳", "⏳ [tmux] codex/gpt-5.6-sol: topic"),
+        )
+        self.assertEqual(
+            IndicatorDaemon.format_title(bg_row, "background", metadata, 1),
+            ("⌛", "⌛ [tmux] codex/gpt-5.6-sol: topic"),
+        )
+
+        # Submitting a new prompt transitions immediately to running.
+        self.assertEqual(
+            daemon.resolve_state(
+                bg_row,
+                raw_state,
+                {"at": now + 2, "saw_working": False},
+                {"state": "running", "event": "UserPromptSubmit", "timestamp": now + 2},
+                now + 2,
+            ),
+            "running",
+        )
+
+        # Durable active or blocked Goal still takes precedence over background terminals.
+        daemon.runtime_times["s:0"] = 0
+        daemon.metadata_resolver.runtime_snapshot = Mock(
+            return_value=("goal_active", now + 3)
+        )
+        self.assertEqual(daemon.raw_state("s:0", bg_row, metadata, now + 3), "working")
+
+        daemon.runtime_times["s:0"] = 0
+        daemon.metadata_resolver.runtime_snapshot = Mock(
+            return_value=("goal_blocked", now + 4)
+        )
+        self.assertEqual(daemon.raw_state("s:0", bg_row, metadata, now + 4), "blocked")
+
     def test_fresh_working_scan_supersedes_older_task_complete_and_stop(self):
         daemon = IndicatorDaemon()
         now = time.time()

@@ -8,7 +8,7 @@ TmuxCue shows the live status, model, and topic of Codex, Claude, and Agy CLI se
 |---|---|
 | ❓ | Waiting for approval or user input |
 | 🌑 → 🌘 | Running |
-| ⏳ ↔ ⌛ | Background task or swarm running; prompt ready for input |
+| ⏳ ↔ ⌛ | Background task, terminal, or swarm running; prompt ready for input |
 | ✅ | Turn completed or was interrupted; waiting for the next prompt |
 
 Example titles:
@@ -95,8 +95,13 @@ and the durable Codex Goal:
 - an exact bound Goal with status `active` keeps the running moon visible
   between continuation turns;
 - `blocked` shows `❓`;
-- `paused`, `complete`, `usage_limited`, and `budget_limited` show `✅`;
-- a `N background terminal(s) running` message alone does not change state.
+- `paused`, `complete`, `usage_limited`, and `budget_limited` show `✅` (or
+  `⏳` ↔ `⌛` while Codex background terminals remain running);
+- an idle Codex pane whose live composer/footer reports one or more active
+  Codex background terminals (`N background terminal(s) running · /ps to view`)
+  shows `⏳` ↔ `⌛` without promoting the pane to `running` or inferring Goal
+  activity. Detached shell processes outside Codex's own `/ps` tracking are not
+  inferred.
 
 Goal state is read by exact thread ID from Codex's local `goals_*.sqlite`
 database in read-only mode. TmuxCue queries only the status and update time; it

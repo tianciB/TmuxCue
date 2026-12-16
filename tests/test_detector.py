@@ -388,6 +388,140 @@ class DetectorTests(unittest.TestCase):
     def test_plain_prompt_is_idle(self):
         self.assertEqual(self.detector.detect_state("codex", "repo", "› next prompt"), "idle")
 
+    def test_codex_background_terminal_detection(self):
+        above_composer = (
+            "  Worked for 2m 10s\n"
+            "• 1 background terminal running · /ps to view · /stop to close\n"
+            "\n"
+            "────────────────────────\n"
+            "› Ask Codex to do anything\n"
+            "────────────────────────\n"
+            "  gpt-5.6-sol max · ~/repo · Run tests\n"
+            "  ← for agents · ? for shortcuts · ^/ for side\n"
+        )
+        self.assertEqual(
+            self.detector.detect_state("codex", "Run tests | repo", above_composer),
+            "background",
+        )
+
+        # tmux capture-pane -J joins full-width horizontal rules with the next line.
+        joined_rules = (
+            "• 2 background terminals running · /ps to view · /stop to close\n"
+            "────────────────────────› Ask Codex to do anything\n"
+            "────────────────────────  gpt-5.6-sol max · ~/repo · Run tests\n"
+            "  ← for agents · ? for shortcuts · ^/ for side\n"
+        )
+        self.assertEqual(
+            self.detector.detect_state("codex", "Run tests | repo", joined_rules),
+            "background",
+        )
+
+        footer_standalone = (
+            "────────────────────────\n"
+            "› Ask Codex to do anything\n"
+            "────────────────────────\n"
+            "  1 background terminal running · /ps to view · /stop to close\n"
+            "  gpt-5.6-sol max · ~/repo · Run tests\n"
+        )
+        self.assertEqual(
+            self.detector.detect_state("codex", "Run tests | repo", footer_standalone),
+            "background",
+        )
+
+        footer_inline = (
+            "────────────────────────\n"
+            "› Ask Codex to do anything\n"
+            "────────────────────────\n"
+            "  gpt-5.6-sol max · 3 background terminal(s) running · /ps to view\n"
+        )
+        self.assertEqual(
+            self.detector.detect_state("codex", "Run tests | repo", footer_inline),
+            "background",
+        )
+
+        separatorless = (
+            "  1 background terminal running · /ps to view · /stop to close\n"
+            "› Ask Codex to do anything\n"
+            "  ? for shortcuts\n"
+        )
+        self.assertEqual(
+            self.detector.detect_state("codex", "Run tests | repo", separatorless),
+            "background",
+        )
+
+        # Active foreground turn or approval prompt still takes precedence.
+        working_with_bg = (
+            "• Working (3m 35s • esc to interrupt) · 1 background terminal running · /ps to view · /stop to close\n"
+            "────────────────────────› Ask Codex to do anything\n"
+            "────────────────────────  gpt-5.6-sol max · ~/repo · Run tests\n"
+        )
+        self.assertEqual(
+            self.detector.detect_state("codex", "Run tests | repo", working_with_bg),
+            "working",
+        )
+        self.assertEqual(
+            self.detector.detect_state("codex", "⠙ Run tests | repo", above_composer),
+            "working",
+        )
+        approval_with_bg = (
+            "Allow this command?\n"
+            "Press Enter to confirm or Esc to cancel\n"
+            "• 1 background terminal running · /ps to view · /stop to close\n"
+            "────────────────────────\n"
+            "› Ask Codex to do anything\n"
+            "────────────────────────\n"
+        )
+        self.assertEqual(
+            self.detector.detect_state("codex", "Run tests | repo", approval_with_bg),
+            "blocked",
+        )
+
+        # Zero counts, empty /ps messages, prose, quotes, and old scrollback must remain idle.
+        for idle_screen in (
+            (
+                "• No background terminals running.\n"
+                "────────────────────────\n"
+                "› Ask Codex to do anything\n"
+                "────────────────────────\n"
+            ),
+            (
+                "• 0 background terminals running · /ps to view · /stop to close\n"
+                "────────────────────────\n"
+                "› Ask Codex to do anything\n"
+                "────────────────────────\n"
+            ),
+            (
+                "Note: 1 background terminal running · /ps to view should stay bounded.\n"
+                "────────────────────────\n"
+                "› Ask Codex to do anything\n"
+                "────────────────────────\n"
+            ),
+            (
+                "> 1 background terminal running · /ps to view · /stop to close\n"
+                "────────────────────────\n"
+                "› Ask Codex to do anything\n"
+                "────────────────────────\n"
+            ),
+            (
+                "`1 background terminal running · /ps to view`\n"
+                "────────────────────────\n"
+                "› Ask Codex to do anything\n"
+                "────────────────────────\n"
+            ),
+            (
+                "• 1 background terminal running · /ps to view · /stop to close\n"
+                "  Worked for 2m 10s\n"
+                "────────────────────────\n"
+                "› Ask Codex to do anything\n"
+                "────────────────────────\n"
+            ),
+        ):
+            with self.subTest(idle_screen=idle_screen):
+                self.assertEqual(
+                    self.detector.detect_state("codex", "Run tests | repo", idle_screen),
+                    "idle",
+                )
+
     def test_agy_footer_model_extraction_and_non_model_rejection(self):
         self.assertEqual(
             self.detector.agy_footer_model(
