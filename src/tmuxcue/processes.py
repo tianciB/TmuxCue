@@ -213,6 +213,69 @@ def find_agent_ancestor(
     return None
 
 
+def discover_codex_background_threads(
+    proc_root: Path = Path("/proc"),
+    uid: int | None = None,
+) -> set[str]:
+    """Find Codex thread IDs that still have live background processes in /proc."""
+    proc_root = Path(proc_root)
+    uid = os.getuid() if uid is None else uid
+    self_pid = os.getpid()
+    try:
+        process_dirs = list(proc_root.iterdir())
+    except OSError:
+        return set()
+
+    active_threads: set[str] = set()
+    for process_dir in process_dirs:
+        if not process_dir.name.isdigit():
+            continue
+        pid = int(process_dir.name)
+        if pid == self_pid:
+            continue
+        try:
+            if process_dir.stat().st_uid != uid:
+                continue
+            env_bytes = (process_dir / "environ").read_bytes()
+        except OSError:
+            continue
+        if (
+            b"CODEX_THREAD_ID=" not in env_bytes
+            and b"CODEX_SESSION_ID=" not in env_bytes
+        ):
+            continue
+        process_stat = _read_process_stat(process_dir / "stat")
+        if process_stat is None or process_stat[0] in STOPPED_STATES:
+            continue
+        try:
+            process_name = (
+                (process_dir / "comm").read_text(encoding="utf-8").strip().lower()
+            )
+        except OSError:
+            process_name = ""
+        if process_name in {"tmuxcue", "tmuxcue-hook", "tmuxcue-service"}:
+            continue
+        command = _read_command(process_dir, process_name)
+        if "tmuxcue-hook" in command or "tmuxcue __service" in command:
+            continue
+
+        thread_id = ""
+        session_id = ""
+        for entry in env_bytes.split(b"\0"):
+            if entry.startswith(b"CODEX_THREAD_ID="):
+                thread_id = entry[len(b"CODEX_THREAD_ID=") :].decode(
+                    "utf-8", "replace"
+                ).strip()
+            elif entry.startswith(b"CODEX_SESSION_ID="):
+                session_id = entry[len(b"CODEX_SESSION_ID=") :].decode(
+                    "utf-8", "replace"
+                ).strip()
+        resolved = thread_id or session_id
+        if resolved:
+            active_threads.add(resolved)
+    return active_threads
+
+
 def read_process_environment_value(
     pid: int,
     name: str,

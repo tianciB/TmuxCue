@@ -155,6 +155,7 @@ class IndicatorDaemon:
         self.runtime_states: dict[str, str | None] = {}
         self.runtime_times: dict[str, float] = {}
         self.runtime_event_times: dict[str, float] = {}
+        self.codex_background_states: dict[str, bool] = {}
         self.raw_observation_times: dict[str, float] = {}
         self.prompts: dict[str, dict] = {}
         self.recent_prompt_events: dict[str, float] = {}
@@ -213,6 +214,7 @@ class IndicatorDaemon:
             self.runtime_states.pop(target, None)
             self.runtime_times.pop(target, None)
             self.runtime_event_times.pop(target, None)
+            self.codex_background_states.pop(target, None)
             self.raw_observation_times.pop(target, None)
         self.metadata[target] = metadata
         self.metadata_times[target] = now
@@ -341,9 +343,18 @@ class IndicatorDaemon:
             self.runtime_states[target] = runtime_state
             self.runtime_times[target] = now
             self.runtime_event_times[target] = event_time
+            if row.agent == "codex":
+                self.codex_background_states[target] = (
+                    self.metadata_resolver.has_codex_background_process(
+                        metadata.session_id
+                    )
+                )
 
         runtime_state = self.runtime_states.get(target)
         event_time = self.runtime_event_times.get(target, 0.0)
+        codex_bg = row.agent == "codex" and self.codex_background_states.get(
+            target, False
+        )
         if (
             runtime_state == "goal_blocked"
             and row.agent == "codex"
@@ -356,6 +367,12 @@ class IndicatorDaemon:
             self.raw_observation_times[target] = observation_time
             return "working" if runtime_state == "goal_active" else "blocked"
         if row.agent == "codex" and row.state != "working":
+            if codex_bg:
+                self.raw_observation_times[target] = max(
+                    self.runtime_times.get(target, now),
+                    self.last_scan,
+                )
+                return "background"
             self.raw_observation_times[target] = self.last_scan
             return row.state
         if row.agent == "agy":
@@ -419,8 +436,20 @@ class IndicatorDaemon:
             if runtime_state == "working":
                 return "working"
             if runtime_state == "aborted":
+                if codex_bg:
+                    self.raw_observation_times[target] = max(
+                        observation_time,
+                        self.runtime_times.get(target, now),
+                    )
+                    return "background"
                 return "done"
             if runtime_state == "idle":
+                if codex_bg:
+                    self.raw_observation_times[target] = max(
+                        observation_time,
+                        self.runtime_times.get(target, now),
+                    )
+                    return "background"
                 return "idle"
 
         self.raw_observation_times[target] = self.last_scan
@@ -711,6 +740,7 @@ class IndicatorDaemon:
         self.runtime_states.pop(target, None)
         self.runtime_times.pop(target, None)
         self.runtime_event_times.pop(target, None)
+        self.codex_background_states.pop(target, None)
         self.raw_observation_times.pop(target, None)
         self.prompts.pop(target, None)
         self.semantic.pop(target, None)

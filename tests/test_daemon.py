@@ -681,6 +681,116 @@ class DaemonTests(unittest.TestCase):
         )
         self.assertEqual(daemon.raw_state("s:0", bg_row, metadata, now + 4), "blocked")
 
+    def test_codex_background_process_promotes_idle_and_finished_turns_to_background(self):
+        daemon = IndicatorDaemon()
+        now = time.time()
+        daemon.last_scan = now
+        idle_row = PaneRow(
+            "%1",
+            "s:0",
+            "codex",
+            "idle",
+            "/repo",
+            "",
+            "/dev/pts/1",
+        )
+        working_row = PaneRow(
+            "%1",
+            "s:0",
+            "codex",
+            "working",
+            "/repo",
+            "",
+            "/dev/pts/1",
+            123,
+            int(now - 100),
+            "codex",
+        )
+        metadata = Metadata("codex", "gpt-5.6-sol", "topic", "thread-bg")
+        daemon.metadata_resolver.has_codex_background_process = Mock(return_value=True)
+        daemon.metadata_resolver.runtime_snapshot = Mock(return_value=("idle", now - 5))
+
+        # Idle pane with a live thread-bound background process becomes background.
+        raw_state = daemon.raw_state("s:0", idle_row, metadata, now)
+        self.assertEqual(raw_state, "background")
+        self.assertEqual(
+            daemon.resolve_state(
+                idle_row,
+                raw_state,
+                None,
+                {"state": "done", "event": "Stop", "timestamp": now - 5},
+                now,
+            ),
+            "background",
+        )
+
+        # Foreground working turn still takes precedence over background processes.
+        daemon.runtime_times["s:0"] = 0
+        daemon.metadata_resolver.runtime_snapshot = Mock(
+            return_value=("working", now + 1)
+        )
+        self.assertEqual(
+            daemon.raw_state("s:0", working_row, metadata, now + 1),
+            "working",
+        )
+
+        # When a turn finishes or aborts while background processes remain alive,
+        # transition cleanly to background instead of flickering to done.
+        daemon.last_scan = now + 2
+        daemon.runtime_times["s:0"] = 0
+        daemon.metadata_resolver.runtime_snapshot = Mock(
+            return_value=("idle", now + 3)
+        )
+        self.assertEqual(
+            daemon.raw_state("s:0", working_row, metadata, now + 4),
+            "background",
+        )
+
+        daemon.runtime_times["s:0"] = 0
+        daemon.metadata_resolver.runtime_snapshot = Mock(
+            return_value=("aborted", now + 5)
+        )
+        self.assertEqual(
+            daemon.raw_state("s:0", working_row, metadata, now + 6),
+            "background",
+        )
+
+        # Active durable Goal still takes precedence over detached background processes.
+        daemon.runtime_times["s:0"] = 0
+        daemon.metadata_resolver.runtime_snapshot = Mock(
+            return_value=("goal_active", now + 7)
+        )
+        self.assertEqual(
+            daemon.raw_state("s:0", idle_row, metadata, now + 8),
+            "working",
+        )
+
+        # Side conversation still ignores parent thread background processes.
+        side_row = PaneRow(
+            "%1",
+            "s:0",
+            "codex",
+            "idle",
+            "/repo",
+            "",
+            "/dev/pts/1",
+            side_active=True,
+        )
+        self.assertEqual(daemon.raw_state("s:0", side_row, metadata, now + 9), "idle")
+
+        # Once all thread background processes exit, the idle pane returns to done.
+        daemon.runtime_times["s:0"] = 0
+        daemon.metadata_resolver.has_codex_background_process = Mock(return_value=False)
+        daemon.metadata_resolver.runtime_snapshot = Mock(
+            return_value=("idle", now + 10)
+        )
+        raw_state = daemon.raw_state("s:0", idle_row, metadata, now + 10)
+        self.assertEqual(raw_state, "idle")
+        self.assertEqual(
+            daemon.resolve_state(idle_row, raw_state, None, None, now + 10),
+            "done",
+        )
+
     def test_fresh_working_scan_supersedes_older_task_complete_and_stop(self):
         daemon = IndicatorDaemon()
         now = time.time()

@@ -25,7 +25,12 @@ from .agy import (
     normalize_agy_model,
 )
 from .core import Metadata, PaneRow, clean_text, is_generic_input, shorten
-from .processes import ProcessInfo, ProcessSnapshot, discover_agent_processes
+from .processes import (
+    ProcessInfo,
+    ProcessSnapshot,
+    discover_agent_processes,
+    discover_codex_background_threads,
+)
 
 UUID_RE = re.compile(r"\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b", re.I)
 RuntimeSnapshot = tuple[str | None, float]
@@ -79,6 +84,8 @@ class MetadataResolver:
         self.uid = os.getuid() if uid is None else uid
         self._process_snapshot: ProcessSnapshot = {}
         self._process_snapshot_at = 0.0
+        self._codex_background_threads: set[str] = set()
+        self._codex_background_at = 0.0
         self._agy_state_dirs: dict[str, Path] = {}
         self._agy_ui_models: dict[tuple[int, int, str], tuple[str, float]] = {}
 
@@ -93,6 +100,18 @@ class MetadataResolver:
             )
             self._process_snapshot_at = now
         return self._process_snapshot
+
+    def codex_background_threads(self, max_age: float = 1.0) -> set[str]:
+        now = time.monotonic()
+        if now - self._codex_background_at >= max_age:
+            self._codex_background_threads = discover_codex_background_threads(
+                self.proc_root, self.uid
+            )
+            self._codex_background_at = now
+        return self._codex_background_threads
+
+    def has_codex_background_process(self, session_id: str) -> bool:
+        return bool(session_id) and session_id in self.codex_background_threads()
 
     def foreground_process(self, pane: str, agent: str, tty: str = "") -> ProcessInfo | None:
         tty = tty or self.run("tmux", "display-message", "-p", "-t", pane, "#{pane_tty}")

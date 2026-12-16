@@ -6,6 +6,7 @@ import unittest
 from tmuxcue.processes import (
     classify_agent,
     discover_agent_processes,
+    discover_codex_background_threads,
     find_agent_ancestor,
 )
 
@@ -24,6 +25,7 @@ class ProcessDiscoveryTests(unittest.TestCase):
         foreground_group: int | None = None,
         start_ticks: int = 500,
         state: str = "S",
+        environ: dict[str, str] | None = None,
     ) -> None:
         process = proc / str(pid)
         process.mkdir()
@@ -31,7 +33,12 @@ class ProcessDiscoveryTests(unittest.TestCase):
         (process / "cmdline").write_bytes(
             b"\0".join(part.encode() for part in cmdline) + b"\0"
         )
-        (process / "environ").write_bytes(b"")
+        env_bytes = b""
+        if environ:
+            env_bytes = b"\0".join(
+                f"{key}={value}".encode("utf-8") for key, value in environ.items()
+            ) + b"\0"
+        (process / "environ").write_bytes(env_bytes)
         fd = process / "fd"
         fd.mkdir()
         (fd / "0").symlink_to(tty)
@@ -165,6 +172,67 @@ class ProcessDiscoveryTests(unittest.TestCase):
             self.assertIsNotNone(binding)
             self.assertEqual(binding.pid, 202)
             self.assertEqual(binding.tty, "/dev/pts/4")
+
+    def test_discover_codex_background_threads_filters_live_exact_env(self):
+        temporary, proc = self.proc_tree()
+        with temporary:
+            self.add_process(
+                proc,
+                401,
+                comm="python",
+                cmdline=["python", "-Bu", "supervisor.py"],
+                tty="/dev/pts/15",
+                environ={
+                    "CODEX_THREAD_ID": "thread-1",
+                    "CODEX_SESSION_ID": "thread-1",
+                },
+            )
+            self.add_process(
+                proc,
+                402,
+                comm="bash",
+                cmdline=["bash", "watch.sh"],
+                tty="/dev/pts/16",
+                environ={"CODEX_SESSION_ID": "thread-2"},
+            )
+            self.add_process(
+                proc,
+                403,
+                comm="python",
+                cmdline=["python", "dead.py"],
+                tty="/dev/pts/17",
+                state="Z",
+                environ={"CODEX_THREAD_ID": "thread-zombie"},
+            )
+            self.add_process(
+                proc,
+                404,
+                comm="python",
+                cmdline=["python", "stopped.py"],
+                tty="/dev/pts/18",
+                state="T",
+                environ={"CODEX_THREAD_ID": "thread-stopped"},
+            )
+            self.add_process(
+                proc,
+                405,
+                comm="tmuxcue-hook",
+                cmdline=["/opt/bin/tmuxcue-hook", "--agent", "codex", "--state", "done"],
+                tty="/dev/pts/19",
+                environ={"CODEX_THREAD_ID": "thread-hook"},
+            )
+            self.add_process(
+                proc,
+                406,
+                comm="python",
+                cmdline=["python", "unrelated.py"],
+                tty="/dev/pts/20",
+                environ={"OTHER_CODEX_THREAD_ID": "thread-fake"},
+            )
+
+            threads = discover_codex_background_threads(proc, uid=os.getuid())
+
+            self.assertEqual(threads, {"thread-1", "thread-2"})
 
 
 if __name__ == "__main__":

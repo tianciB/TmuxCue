@@ -96,12 +96,14 @@ and the durable Codex Goal:
   between continuation turns;
 - `blocked` shows `❓`;
 - `paused`, `complete`, `usage_limited`, and `budget_limited` show `✅` (or
-  `⏳` ↔ `⌛` while Codex background terminals remain running);
+  `⏳` ↔ `⌛` while Codex background terminals or background processes spawned
+  by that exact thread remain running);
 - an idle Codex pane whose live composer/footer reports one or more active
-  Codex background terminals (`N background terminal(s) running · /ps to view`)
-  shows `⏳` ↔ `⌛` without promoting the pane to `running` or inferring Goal
-  activity. Detached shell processes outside Codex's own `/ps` tracking are not
-  inferred.
+  Codex background terminals (`N background terminal(s) running · /ps to view`),
+  or whose exact bound thread ID still has live user-owned background processes
+  in `/proc` carrying `CODEX_THREAD_ID` (such as detached monitors or `tmux`
+  supervisors launched by that thread), shows `⏳` ↔ `⌛` without promoting the
+  pane to `running` or inferring Goal activity.
 
 Goal state is read by exact thread ID from Codex's local `goals_*.sqlite`
 database in read-only mode. TmuxCue queries only the status and update time; it
