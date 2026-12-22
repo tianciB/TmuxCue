@@ -21,16 +21,40 @@ class DetectorTests(unittest.TestCase):
             )
         )
 
-    def test_side_conversation_active_ignores_parent_view_hint(self):
-        self.assertFalse(
-            self.detector.side_conversation_active("ctrl+x for side")
-        )
+    def test_side_conversation_active_matches_numbered_footer(self):
+        for footer in (
+            "  ← for agents · ? for shortcuts · Side 1/1 from main · ^/ to cycle · ^c to stop & leave",
+            "  Side 2/3 from main · ^/ to cycle",
+            "  Side 1/2 from main",
+            "  ? for shortcuts · Side 1/2 from parent · ^/ to cycle",
+        ):
+            with self.subTest(footer=footer):
+                self.assertTrue(self.detector.side_conversation_active(footer))
 
-    def test_side_conversation_active_is_bounded_to_last_twenty_lines(self):
-        screen = "Side from main thread\n" + "\n".join(
-            f"output {index}" for index in range(20)
+    def test_side_conversation_active_ignores_parent_view_hint_and_prose(self):
+        for line in (
+            "ctrl+x for side",
+            "  ← for agents · ? for shortcuts · ^/ for side",
+            "The footer says Side 1/1 from main · ^/ to cycle",
+            "Side 1/1 from main is a footer label",
+        ):
+            with self.subTest(line=line):
+                self.assertFalse(self.detector.side_conversation_active(line))
+
+    def test_side_conversation_active_ignores_numbered_label_above_composer(self):
+        screen = (
+            "  Side 1/1 from main · ^/ to cycle\n"
+            "────────› Ask Codex to do anything\n"
+            "────────  gpt-test · ~/repo · Agent\n"
+            "  ← for agents · ? for shortcuts · ^/ for side\n"
         )
         self.assertFalse(self.detector.side_conversation_active(screen))
+
+    def test_side_conversation_active_is_bounded_to_last_twenty_lines(self):
+        tail = "\n".join(f"output {index}" for index in range(20))
+        for label in ("Side from main thread", "Side 1/1 from main · ^/ to cycle"):
+            with self.subTest(label=label):
+                self.assertFalse(self.detector.side_conversation_active(f"{label}\n{tail}"))
 
     def test_scan_propagates_active_side_context(self):
         def command(args, _timeout=5):

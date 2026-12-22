@@ -107,6 +107,10 @@ SIDE_CONTEXT = re.compile(
     r"(?:\s|·|$)",
     re.I,
 )
+CODEX_SIDE_FOOTER = re.compile(
+    r"(?:^|[·•])\s*Side [1-9]\d*/[1-9]\d* from (?:main|parent)\s*(?:[·•]|$)",
+    re.I,
+)
 CODEX_PROMPT = re.compile(r"^\s*›(?:\s|$)")
 CODEX_SEPARATOR = re.compile(r"^[─━]{3,}$")
 CODEX_JOINED_SEPARATOR = re.compile(r"^([─━]{3,})(.+)$")
@@ -209,7 +213,7 @@ class TmuxDetector:
                 pid,
                 started_at,
                 cmdline,
-                side_active=self.side_conversation_active(screen),
+                side_active=agent == "codex" and self.side_conversation_active(screen),
                 ui_model=(
                     self.agy_footer_model(screen.splitlines())
                     if agent == "agy"
@@ -255,12 +259,19 @@ class TmuxDetector:
     def matches_any(patterns: tuple[str, ...], text: str) -> bool:
         return any(re.search(pattern, text, flags=re.I | re.S) for pattern in patterns)
 
-    @staticmethod
-    def side_conversation_active(screen: str) -> bool:
-        return any(
-            SIDE_CONTEXT.search(line)
-            for line in (screen or "").splitlines()[-20:]
-        )
+    @classmethod
+    def side_conversation_active(cls, screen: str) -> bool:
+        tail = (screen or "").splitlines()[-20:]
+        if any(SIDE_CONTEXT.search(line) for line in tail):
+            return True
+
+        # Numbered side labels share the shortcuts footer. Ignore quoted labels
+        # in the transcript when the current composer is visible.
+        footer = cls._split_codex_lines(tail)
+        bounds = cls._codex_composer_bounds(footer)
+        if bounds is not None:
+            footer = footer[bounds[1] + 1 :]
+        return any(CODEX_SIDE_FOOTER.search(line) for line in footer)
 
     @staticmethod
     def _split_codex_lines(screen_lines: list[str]) -> list[str]:

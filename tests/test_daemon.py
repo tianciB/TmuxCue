@@ -388,16 +388,19 @@ class DaemonTests(unittest.TestCase):
         daemon = IndicatorDaemon()
         now = time.time()
         daemon.last_scan = now
-        row = PaneRow(
-            "%1",
-            "s:0",
-            "codex",
-            "idle",
-            "/repo",
-            "",
-            "/dev/pts/1",
-            side_active=True,
+        daemon.tmux_detector.process_provider = lambda _root, _uid: {}
+        daemon.tmux_detector.command = Mock(
+            side_effect=[
+                "%1\ts:0.0\tcodex\t/repo\tTask | repo\t/dev/pts/1",
+                "  Worked for 1m 12s\n"
+                "────────\n"
+                "› Ask a follow-up question\n"
+                "────────\n"
+                "  gpt-test · ~/repo · Task · Agent\n"
+                "  ← for agents · ? for shortcuts · Side 1/1 from main · ^/ to cycle · ^c to stop & leave\n",
+            ]
         )
+        row = daemon.tmux_detector.scan()["s:0"]
         metadata = Metadata("codex", "model", "topic", "session")
         daemon.metadata_resolver.runtime_snapshot = Mock(
             return_value=("goal_active", now - 30)
